@@ -1,9 +1,10 @@
 """The failing controls on a resource, read live from AWS Security Hub (#6150).
 
-One ``GetFindings`` call per resource ARN with the integration's own credential,
-one page of up to 100. Nothing is stored. A read that fails answers ``NotRead``
-with Vigil's own words, never AWS's error text (it carries the caller's ARN); only
-the exception's type is logged. Blocking: call off the loop.
+One ``GetFindings`` call per resource ARN with the integration's own credential
+and the poll's saved product and account scope, one page of up to 100. Nothing
+is stored. A read that fails answers ``NotRead`` with Vigil's own words, never
+AWS's error text (it carries the caller's ARN); only the exception's type is
+logged. Blocking: call off the loop.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from typing import Any, Callable, Dict, List, Optional, Union
 
 from core.integrations._base.config import resolve
 from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
-from core.integrations.aws_security_hub.scope import securityhub_client
+from core.integrations.aws_security_hub.scope import scope_filters, securityhub_client
 from core.integrations.kev_rows import NotRead
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ RATE_LIMITED = (
     "AWS Security Hub is limiting reads, or Vigil's call limit for it is spent"
 )
 ERRORED = "AWS Security Hub answered with an error"
+UNSCOPED = "the saved AWS Security Hub product or account filter is not valid"
 # Failures that put the source on the failed-source skip.
 HARD = (DENIED, UNREACHABLE)
 _THROTTLES = {
@@ -44,13 +46,20 @@ _THROTTLES = {
 class Controls:
     """What one resource's read found: ranked controls, and what was left out."""
 
-    def __init__(self, controls: List[Dict[str, str]], more: int, paged: bool):
+    def __init__(
+        self,
+        controls: List[Dict[str, str]],
+        more: int,
+        paged: bool,
+        scoped: bool = False,
+    ):
         self.controls = controls  # at most SHOWN, worst first
         self.more = more  # distinct controls past SHOWN
         self.paged = paged  # AWS held a further page this read did not take
+        self.scoped = scoped  # read only the saved products and accounts
 
 
-def _filters(arn: str) -> Dict[str, Any]:
+def _filters(arn: str, scoped: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "ResourceId": [{"Value": arn, "Comparison": "EQUALS"}],
         "ComplianceStatus": [{"Value": "FAILED", "Comparison": "EQUALS"}],
@@ -60,6 +69,8 @@ def _filters(arn: str) -> Dict[str, Any]:
             {"Value": "NEW", "Comparison": "EQUALS"},
             {"Value": "NOTIFIED", "Comparison": "EQUALS"},
         ],
+        # The poll's own product and account scope; {} when none is saved.
+        **scoped,
     }
 
 
@@ -67,7 +78,7 @@ def _rank(label: str) -> int:
     return SEVERITIES.index(label) if label in SEVERITIES else len(SEVERITIES)
 
 
-def _controls(page: Dict[str, Any]) -> Controls:
+def _controls(page: Dict[str, Any], scoped: bool = False) -> Controls:
     """The page's findings as one row per control, worst first. Two standards
     failing the same control are one control, at its worst severity."""
     found: Dict[str, Dict[str, str]] = {}
@@ -84,7 +95,10 @@ def _controls(page: Dict[str, Any]) -> Controls:
             found[cid or title] = row
     ranked = sorted(found.values(), key=lambda r: (_rank(r["severity"]), r["id"]))
     return Controls(
-        ranked[:SHOWN], max(0, len(ranked) - SHOWN), bool(page.get("NextToken"))
+        ranked[:SHOWN],
+        max(0, len(ranked) - SHOWN),
+        bool(page.get("NextToken")),
+        scoped,
     )
 
 
@@ -119,11 +133,18 @@ def failing_controls(
 ) -> Dict[str, Union[Controls, NotRead]]:
     """Each ARN's failing controls, or why it was not read. ``allow`` is asked
     before every call (False: the call limit is spent). A refused or unreachable
-    call ends the pass: the ARNs after it are not asked. Raises only when the
-    client cannot be built."""
+    call ends the pass: the ARNs after it are not asked. A saved scope the
+    Settings save would refuse answers every ARN ``UNSCOPED`` with no call, so
+    the read is never wider than the poll. Raises only when the client cannot
+    be built."""
     from botocore.config import Config
 
     config = resolve(AWS_SECURITY_HUB)
+    try:
+        scoped = scope_filters(config)
+    except ValueError:
+        logger.warning("AWS Security Hub read skipped: the saved scope is not valid")
+        return {arn: NotRead(UNSCOPED) for arn in arns}
     # The saved keys, else the default chain; through role_arn when one is saved.
     client = securityhub_client(
         config,
@@ -143,7 +164,8 @@ def failing_controls(
         else:
             try:
                 out[arn] = _controls(
-                    client.get_findings(Filters=_filters(arn), MaxResults=PAGE)
+                    client.get_findings(Filters=_filters(arn, scoped), MaxResults=PAGE),
+                    bool(scoped),
                 )
             except Exception as exc:  # noqa: BLE001 - answered as "not checked"
                 logger.warning("AWS Security Hub read failed: %s", type(exc).__name__)

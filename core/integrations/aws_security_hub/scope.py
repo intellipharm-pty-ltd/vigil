@@ -2,10 +2,12 @@
 
 Optional, all empty by default, and empty is the integration as it was: the
 saved keys (else this process's default AWS chain), no filters beyond the poll's
-own. ``product_names`` and ``account_ids`` narrow the poll's ``GetFindings``;
-``role_arn`` (with ``external_id``) is assumed on top of the base credentials by
-every read this integration makes in-process: the poll, the connection test, the
-Day 1 Report and the failing-controls lookup. The aws-security tool server is
+own. ``product_names`` and ``account_ids`` narrow every ``GetFindings`` this
+integration makes: the poll, the connection test and the failing-controls
+lookup (the Day 1 Report reads no findings). ``role_arn`` (with
+``external_id``) is assumed on top of the base credentials by every read this
+integration makes in-process: the poll, the connection test, the Day 1 Report
+and the failing-controls lookup. The aws-security tool server is
 launched with the saved keys only and does not assume it.
 """
 

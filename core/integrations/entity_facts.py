@@ -870,6 +870,8 @@ def _aws_fact(key: str, value: str, read: Any, now: datetime) -> Fact:
         n = len(read.controls)
         # Said so a reader knows what "none" excludes.
         scope = "active, workflow NEW or NOTIFIED; suppressed findings left out"
+        if read.scoped:
+            scope += "; only the saved products and accounts"
         fields = {
             "failing_controls": (
                 f"{n} failing control{'' if n == 1 else 's'} ({scope})"
