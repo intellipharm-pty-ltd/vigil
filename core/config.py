@@ -309,6 +309,8 @@ class Settings(BaseSettings):
     vigil_mcp_prefix: str = "/opt/vigil/mcp"
     llm_budget_unlimited: bool = False
     extension_connector_allowlist: Annotated[List[str], NoDecode] = []
+    # Integration ids of page-extension connectors (core/integrations/extension/ids.py).
+    extension_integration_ids: Annotated[List[str], NoDecode] = []
 
     # Email
     smtp_host: str = ""
@@ -459,6 +461,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "extension_connector_allowlist",
+        "extension_integration_ids",
         "vigil_skill_source_hosts",
         "daemon_investigate_severities",
         "kafka_topics",

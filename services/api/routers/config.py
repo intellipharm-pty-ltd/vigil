@@ -1505,6 +1505,18 @@ def set_integrations_config(
                     "with 'custom-' and its field names use only a-z, 0-9 and _."
                 ),
             )
+        # A mint secret saved for an id that is not registered would be written
+        # in plaintext: the id has no secret mapping.
+        if (raw_config or {}).get("mint_secret") and "mint_secret" not in (
+            secret_fields_for(integration_id)
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Integration '{integration_id}' has no mint_secret mapping. "
+                    "Add its id to EXTENSION_INTEGRATION_IDS and restart the API."
+                ),
+            )
         # The official Splunk MCP server is reached over https only; say so at
         # save rather than as a connect failure on its row.
         mcp_url = str((raw_config or {}).get("url") or "").strip()

@@ -49,6 +49,7 @@ from core.auth import (
 )
 from core.auth.auth_cookies import warn_if_cookie_insecure_in_production
 from core.auth.bootstrap_code import announce_setup_code
+from core.auth.extension_grants import grant_when_ready
 from core.auth.key_ring import adopt_when_ready
 from core.auth.medic_notices import register as register_medic_notices
 from core.cases.indicator_notices import register as register_indicator_notices
@@ -733,6 +734,8 @@ async def _startup(app: FastAPI):
     # read from it. POST /api/auth/bootstrap requires the code either way.
     app.state.key_ring_task = asyncio.create_task(adopt_when_ready())
     app.state.setup_code_task = asyncio.create_task(announce_setup_code())
+    # No-op unless EXTENSION_INTEGRATION_IDS is set.
+    app.state.extension_grants_task = asyncio.create_task(grant_when_ready())
     if not _testing:
         app.state.key_age_task = asyncio.create_task(key_age.run())
         from services.api.dormancy import run as dormancy_sweeper
@@ -818,6 +821,7 @@ async def _stop_setup_code(app) -> None:
         "key_ring_task",
         "key_age_task",
         "setup_code_task",
+        "extension_grants_task",
         "dormancy_task",
         "readiness_task",
         "capped_recheck_task",

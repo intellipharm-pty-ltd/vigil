@@ -221,6 +221,33 @@ CATALOG = {
     },
 }
 
+
+def register_extension_permissions(catalog: dict, integration_ids) -> frozenset:
+    """Add ``<id>.view`` for each operator-registered extension id.
+
+    Granted to the built-in roles that hold ``loglm.view``, so the catalog's
+    built-ins stay what a fresh install and ``grant_extension_permissions``
+    write. Returns the keys added. Idempotent.
+    """
+    from core.integrations.extension.ids import VIEW_ROLE_IDS, view_permission
+
+    keys = frozenset(view_permission(i) for i in integration_ids)
+    for role_id in VIEW_ROLE_IDS:
+        catalog["builtins"][role_id].update({key: True for key in keys})
+    return keys
+
+
+def _registered_extension_ids() -> tuple:
+    from core.integrations.extension.ids import extension_integration_ids
+
+    return extension_integration_ids()
+
+
+# ``<id>.view`` for the ids in EXTENSION_INTEGRATION_IDS, read once at startup.
+EXTENSION_VIEW_PERMISSIONS = register_extension_permissions(
+    CATALOG, _registered_extension_ids()
+)
+
 # Every key a role may hold: Admin holds them all.
 KNOWN_PERMISSIONS = frozenset(CATALOG["permissions"]) | frozenset(
     CATALOG["builtins"]["role-admin"]
@@ -291,7 +318,9 @@ PRESETS = {
         "permissions": {
             k: True
             for k in sorted(KNOWN_PERMISSIONS)
-            if k.endswith(".read") or k in ("loglm.view", "cases.export")
+            if k.endswith(".read")
+            or k in ("loglm.view", "cases.export")
+            or k in EXTENSION_VIEW_PERMISSIONS
         },
     },
 }
