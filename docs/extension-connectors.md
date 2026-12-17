@@ -26,6 +26,11 @@ For each id in `EXTENSION_INTEGRATION_IDS`:
 3. **A working session-token route.** `GET /api/integrations/<id>/session-token`
    answers a user who holds `<id>.view` and refuses one who does not (403).
 
+A `mint_secret` saved for the id before it was registered stays in the config
+as plaintext. Register the id, then save the config again with the secret
+re-entered (rotate it), which moves it to the secret store; a save with a
+`mint_secret` for an unregistered id is refused.
+
 Saving the integration's config (`POST /api/config/integrations`) already
 accepts any id. A Settings card for a registered id is not part of this.
 

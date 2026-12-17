@@ -101,12 +101,17 @@ def test_unset_registers_nothing():
 
 
 def test_view_roles_are_the_roles_that_hold_loglm_view():
-    holders = {
-        role_id
-        for role_id, perms in CATALOG["builtins"].items()
-        if perms.get("loglm.view")
-    }
-    assert set(VIEW_ROLE_IDS) == holders
+    out = _run(
+        """
+        import json
+        from core.auth.permissions import CATALOG
+        print(json.dumps(sorted(
+            r for r, p in CATALOG["builtins"].items() if p.get("loglm.view")
+        )))
+        """,
+        ids="",
+    )
+    assert set(VIEW_ROLE_IDS) == set(out)
 
 
 def test_register_grants_the_loglm_roles_only():
@@ -152,7 +157,15 @@ def test_permission_is_known_and_the_roles_api_accepts_it():
 
 
 def test_unregistered_id_view_is_not_a_known_permission():
-    assert "acme-soc.view" not in CATALOG["builtins"]["role-admin"]
+    out = _run(
+        """
+        import json
+        from core.auth.permissions import KNOWN_PERMISSIONS
+        print(json.dumps("acme-soc.view" in KNOWN_PERMISSIONS))
+        """,
+        ids="",
+    )
+    assert out is False
 
 
 # --- the secret --------------------------------------------------------------
