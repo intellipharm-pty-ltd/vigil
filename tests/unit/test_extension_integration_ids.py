@@ -76,7 +76,8 @@ def test_parse_drops_invalid_ids_and_keeps_the_rest(bad, caplog):
 
 
 @pytest.mark.parametrize(
-    "builtin", ["loglm", "github", "splunk", "splunk-foo", "custom-x", "source-x"]
+    "builtin",
+    ["loglm", "github", "splunk", "splunk-foo", "custom-x", "source-x", "vigil"],
 )
 def test_parse_drops_ids_that_collide_with_built_ins(builtin, caplog):
     with caplog.at_level("ERROR"):
@@ -222,8 +223,20 @@ def test_session_token_route_allows_a_holder_and_refuses_everyone_else():
             except HTTPException as exc:
                 return exc.status_code
 
+        class _Owned:
+            def connection(self):
+                return None
+
+        from contextlib import contextmanager
+        from core.auth import permissions as perms
+
+        @contextmanager
+        def no_db():
+            yield _Owned()
+
         async def main():
-            with patch.object(AuthService, "check_permission", side_effect=check), \\
+            with patch.object(perms, "unit_of_work", no_db), \\
+                 patch.object(AuthService, "check_permission", side_effect=check), \\
                  patch.object(extensions.ext_session, "mint_session_token", minted):
                 return {
                     "holder": await call("analyst-user", "acme-soc"),
@@ -270,6 +283,14 @@ def test_grant_with_no_ids_touches_nothing():
     session = _session()
     assert grant_extension_permissions(session, []) == 0
     session.execute.assert_not_called()
+
+
+def test_mint_secret_is_never_returned_for_an_unregistered_id():
+    # EXTENSION_INTEGRATION_IDS unset: no mapping, still hidden from the browser.
+    from core.integrations.integration_secrets import redact_secrets
+
+    cfg = {"connectorUrl": "https://c.example.com", "mint_secret": "s3cr3t"}
+    assert redact_secrets("typo-id", cfg) == {"connectorUrl": "https://c.example.com"}
 
 
 def test_view_permission_name():

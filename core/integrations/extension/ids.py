@@ -69,11 +69,13 @@ def builtin_conflict(integration_id: str) -> str | None:
         base_of,
         catalog_entries,
     )
+    from core.integrations.mcp.surface import VIGIL_SERVER
 
     if integration_id.startswith(_RESERVED_PREFIXES):
         return "its prefix is reserved"
     if (
-        integration_id in secrets.static_integration_ids()
+        integration_id == VIGIL_SERVER
+        or integration_id in secrets.static_integration_ids()
         or integration_id in catalog_entries()
         or any(d.id == integration_id for d in iter_descriptors())
     ):

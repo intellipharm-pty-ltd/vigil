@@ -395,9 +395,12 @@ def redact_secrets(integration_id: str, config: Dict[str, object]) -> Dict[str, 
     credentials. The form will treat absent secret fields as "leave existing
     value untouched" on the next save.
     """
+    # mint_secret is hidden for any id, mapped or not: a connector id missing
+    # from EXTENSION_INTEGRATION_IDS must not return it to the browser.
     hidden = {
         *secret_fields_for(integration_id),
         *unstorable_secret_fields(integration_id),
+        *EXTENSION_SECRET_FIELDS,
     }
     return {k: v for k, v in config.items() if k not in hidden}
 
