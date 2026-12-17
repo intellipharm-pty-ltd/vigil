@@ -18,6 +18,12 @@ from core.integrations._base.ids import (
     instance_prefix,
 )
 from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
+from core.integrations.aws_security_hub.scope import (
+    build_session,
+    role_arn,
+    scope_filters,
+    securityhub_client,
+)
 from core.time import utcnow
 
 logger = logging.getLogger(__name__)
@@ -31,6 +37,16 @@ class AWSSecurityHubIngestion(SIEMIngestionService):
         super().__init__(integration_id)
         self.siem_name = "AWS Security Hub"
         self.config = resolve(AWS_SECURITY_HUB, integration_id=integration_id)
+        self._session: Any = None
+
+    def _role_session(self) -> Any:
+        """The role session, built on first use and kept: its credentials renew
+        themselves before they expire. None when no role is saved."""
+        if not role_arn(self.config):
+            return None
+        if self._session is None:
+            self._session = build_session(self.config)
+        return self._session
 
     async def fetch_alerts(
         self,
@@ -55,25 +71,14 @@ class AWSSecurityHubIngestion(SIEMIngestionService):
             List of raw finding dictionaries
         """
         try:
-            import boto3
+            import boto3  # noqa: F401 - a missing SDK is reported below
             from botocore.exceptions import ClientError
 
-            # Get config
-            region = self.config.get("region") or "us-east-1"
-            access_key = self.config.get("access_key_id")
-            secret_key = self.config.get("secret_access_key")
+            # Checked before any call: a bad saved value fails the poll.
+            scoped = scope_filters(self.config)
 
-            # Create client
-            if access_key and secret_key:
-                client = boto3.client(
-                    "securityhub",
-                    region_name=region,
-                    aws_access_key_id=access_key,
-                    aws_secret_access_key=secret_key,
-                )
-            else:
-                # Use default credentials
-                client = boto3.client("securityhub", region_name=region)
+            # The saved keys, else the default chain; through role_arn when set.
+            client = securityhub_client(self.config, session=self._role_session())
 
             # Set time range
             if not start_time:
@@ -91,6 +96,7 @@ class AWSSecurityHubIngestion(SIEMIngestionService):
                         "End": end_time.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
                     }
                 ],
+                **scoped,
             }
 
             # Fetch findings

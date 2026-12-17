@@ -43,6 +43,10 @@ from core.detections.detection_rules_service import DetectionRulesService
 from core.integrations import health as source_health
 from core.integrations import loglm_status
 from core.integrations._base.descriptor import iter_descriptors
+from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
+from core.integrations.aws_security_hub.scope import (
+    field_refusal as security_hub_refusal,
+)
 from core.integrations.credential_check import NotChecked, check_credentials, has_check
 from core.integrations.darktrace.darktrace_webhook_router import darktrace_enabled
 from core.integrations.declared import (
@@ -1550,6 +1554,12 @@ def set_integrations_config(
                 raise HTTPException(
                     status_code=400, detail=f"Jira: {RESOLUTION_MAP} {why}."
                 )
+        if AWS_SECURITY_HUB.id in (integration_id, base_of(integration_id)):
+            for field, value in (raw_config or {}).items():
+                if why := security_hub_refusal(field, value):
+                    raise HTTPException(
+                        status_code=400, detail=f"AWS Security Hub: {field} {why}."
+                    )
         missing = credentials_to_resupply(
             integration_id, stored.get("config") or {}, raw_config or {}
         )

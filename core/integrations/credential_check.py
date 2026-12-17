@@ -363,36 +363,34 @@ async def _security_hub(iid: Optional[str] = None) -> Outcome:
     if absent:
         return _absent(absent)
     try:
-        import boto3
+        import boto3  # noqa: F401 - a missing SDK is reported here
         from botocore.config import Config
         from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
     except ImportError:
         return False, "boto3 not installed. Install: pip install boto3"
 
-    region = config.get("region") or "us-east-1"
+    from core.integrations.aws_security_hub import scope
+
+    region = scope.region_of(config)
+    try:
+        filters = scope.scope_filters(config)
+    except ValueError as exc:
+        return False, str(exc)
     # No keys saved: the default AWS credentials, as the adapter falls back to.
-    keys = (
-        {
-            "aws_access_key_id": config["access_key_id"],
-            "aws_secret_access_key": config["secret_access_key"],
-        }
-        if config.get("access_key_id")
-        else {}
-    )
+    keys = scope.static_keys(config)
+    role = scope.role_arn(config)
 
     def read() -> None:
-        client = boto3.client(
-            "securityhub",
-            region_name=region,
-            config=Config(
+        client = scope.securityhub_client(
+            config,
+            Config(
                 connect_timeout=_REQUEST_TIMEOUT,
                 read_timeout=_REQUEST_TIMEOUT,
                 retries={"total_max_attempts": 1},
             ),
-            **keys,
         )
-        # the adapter's own call, for one finding
-        client.get_findings(MaxResults=1)
+        # the adapter's own call, for one finding, with the saved scope
+        client.get_findings(MaxResults=1, **({"Filters": filters} if filters else {}))
 
     try:
         await asyncio.to_thread(read)
@@ -403,9 +401,13 @@ async def _security_hub(iid: Optional[str] = None) -> Outcome:
         # AccessDeniedException, InvalidAccessException when the Hub is off).
         error = exc.response.get("Error") or {}
         status = (exc.response.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+        who = (
+            "AWS STS refused to assume the saved role"
+            if getattr(exc, "operation_name", None) == "AssumeRole"
+            else "AWS Security Hub refused the read"
+        )
         return failed(
-            f"AWS Security Hub refused the read "
-            f"(HTTP {status}, {error.get('Code') or 'no error code'})",
+            f"{who} (HTTP {status}, {error.get('Code') or 'no error code'})",
             exc=exc,
         )
     except BotoCoreError as exc:
@@ -414,7 +416,8 @@ async def _security_hub(iid: Optional[str] = None) -> Outcome:
             exc=exc,
         )
     source = "" if keys else " (default AWS credentials)"
-    return True, f"Read AWS Security Hub findings in {region}{source}"
+    via = " through the saved role" if role else ""
+    return True, f"Read AWS Security Hub findings in {region}{source}{via}"
 
 
 def _env_keys() -> bool:

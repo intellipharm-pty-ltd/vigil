@@ -275,6 +275,13 @@ def parse_file(name: str, content: str) -> Dict[str, Any]:
 
                 if why := jira_refusal(field, value):
                     raise IntegrationRejected(name, where, f"{field} {why}")
+            if owner == "aws-security-hub":
+                from core.integrations.aws_security_hub.scope import (
+                    field_refusal as security_hub_refusal,
+                )
+
+                if why := security_hub_refusal(field, value):
+                    raise IntegrationRejected(name, where, f"{field} {why}")
             fields[field] = value
             lines[f"fields.{field}"] = where
 

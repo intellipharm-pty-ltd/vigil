@@ -40,6 +40,17 @@ function jiraResolutionMapRefusal(value: string): string | null {
   return null
 }
 
+/** The server's Security Hub list rule (core/integrations/aws_security_hub/scope.py), shown before saving. */
+function securityHubListRefusal(value: string, accountIds: boolean): string | null {
+  const values = [...new Set(value.split(',').map((v) => v.trim()).filter(Boolean))]
+  if (values.length > 20) return `Lists ${values.length} values; Security Hub takes at most 20.`
+  if (accountIds) {
+    const bad = values.findIndex((v) => !/^\d{12}$/.test(v))
+    if (bad >= 0) return `Entry ${bad + 1} is not a 12-digit AWS account ID.`
+  }
+  return null
+}
+
 const INTEGRATIONS: IntegrationMetadata[] = [
   {
     id: 'github',
@@ -1064,14 +1075,15 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         name: 'access_key_id',
         label: 'AWS Access Key ID',
         type: 'text',
-        required: true,
-        helpText: 'Besides reading findings, the Day 1 Report reads which accounts and Regions this reaches, with ListFindingAggregators, GetFindingAggregator and ListMembers (or the AWS-managed read-only policy). Use the delegated administrator\'s keys and its home Region and the existing poll brings in every member account\'s findings as alerts. The shipped aws-security tool server uses the same keys, then reads the whole Organization; it stays off by default and is switched on by an audited act.',
+        required: false,
+        helpText: 'Optional. Leave both keys blank to use the default AWS credentials where Vigil runs (instance or ECS task role, IRSA or Pod Identity, or a mounted shared config); the backend and the daemon must share that credential source: the connection test runs on the backend, the poll in the daemon. Besides reading findings, the Day 1 Report reads which accounts and Regions this reaches, with ListFindingAggregators, GetFindingAggregator and ListMembers (or the AWS-managed read-only policy). To bring in every member account\'s findings as alerts, read from the delegated administrator account in its home Region: with that account\'s keys, or with the Role ARN below. The shipped aws-security tool server uses the saved keys only (not the role), then reads the whole Organization; it stays off by default and is switched on by an audited act.',
       },
       {
         name: 'secret_access_key',
         label: 'AWS Secret Access Key',
         type: 'password',
-        required: true,
+        required: false,
+        helpText: 'Optional. Saved with the access key ID above; one without the other is refused by the connection test.',
       },
       {
         name: 'region',
@@ -1080,6 +1092,39 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         required: true,
         default: 'us-east-1',
         placeholder: 'e.g., us-east-1',
+      },
+      {
+        name: 'role_arn',
+        label: 'Role ARN',
+        type: 'text',
+        required: false,
+        placeholder: 'arn:aws:iam::123456789012:role/vigil-security-hub-read',
+        helpText: 'Optional. A role to assume for every Security Hub read Vigil makes itself (the poll, the connection test, the Day 1 Report and failing-controls lookups), from the keys above or, without them, the default AWS credentials where Vigil runs. Its credentials renew themselves. Use a read-only role in the delegated administrator account to reach every member account. The aws-security tool server does not assume it.',
+      },
+      {
+        name: 'external_id',
+        label: 'External ID',
+        type: 'text',
+        required: false,
+        helpText: 'Optional. Sent when assuming the role above, if its trust policy requires one.',
+      },
+      {
+        name: 'product_names',
+        label: 'Products',
+        type: 'text',
+        required: false,
+        placeholder: 'GuardDuty, Inspector',
+        helpText: 'Optional. Comma-separated product names; the poll brings in only findings from these products (up to 20). Names are matched exactly and are case-sensitive, as the ProductName field of a finding spells them (e.g. GuardDuty, Inspector, Macie, Security Hub CSPM). Empty brings in every product.',
+        refusal: (value) => securityHubListRefusal(value, false),
+      },
+      {
+        name: 'account_ids',
+        label: 'Account IDs',
+        type: 'text',
+        required: false,
+        placeholder: '123456789012, 210987654321',
+        helpText: 'Optional. Comma-separated 12-digit AWS account IDs; the poll brings in only findings generated in these accounts (up to 20). Empty brings in every account this reaches.',
+        refusal: (value) => securityHubListRefusal(value, true),
       },
     ],
     docs_url: 'https://docs.aws.amazon.com/securityhub/',
