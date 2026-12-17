@@ -1122,7 +1122,7 @@ const INTEGRATIONS: IntegrationMetadata[] = [
         label: 'Account IDs',
         type: 'text',
         required: false,
-        placeholder: '123456789012, 210987654321',
+        placeholder: '123456789012, 111122223333',
         helpText: 'Optional. Comma-separated 12-digit AWS account IDs; the poll brings in only findings generated in these accounts (up to 20). Empty brings in every account this reaches.',
         refusal: (value) => securityHubListRefusal(value, true),
       },
