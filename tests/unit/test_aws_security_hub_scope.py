@@ -8,8 +8,8 @@ import pytest
 from botocore.exceptions import ClientError, NoCredentialsError
 from botocore.stub import Stubber
 
-from core.integrations import credential_check, declared
-from core.integrations.aws_security_hub import ingestion, scope
+from core.integrations import credential_check, declared, entity_facts
+from core.integrations.aws_security_hub import failing_controls, ingestion, scope
 from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
 
 KEYS = {
@@ -404,6 +404,31 @@ async def test_connection_test_reads_with_the_saved_scope():
 
 
 @pytest.mark.asyncio
+async def test_connection_test_reads_with_the_saved_products_and_accounts():
+    client = MagicMock()
+    config = {
+        **KEYS,
+        "product_names": "GuardDuty, Inspector",
+        "account_ids": "111122223333,123456789012",
+    }
+    with (
+        patch.object(credential_check, "resolve", return_value=config),
+        patch.object(scope, "securityhub_client", return_value=client),
+    ):
+        ok = (await credential_check._security_hub())[0]
+    assert ok
+    client.get_findings.assert_called_once_with(
+        MaxResults=1, Filters=scope.scope_filters(config)
+    )
+    sent = client.get_findings.call_args.kwargs["Filters"]
+    assert [f["Value"] for f in sent["AwsAccountId"]] == [
+        "111122223333",
+        "123456789012",
+    ]
+    assert [f["Value"] for f in sent["ProductName"]] == ["GuardDuty", "Inspector"]
+
+
+@pytest.mark.asyncio
 async def test_connection_test_with_nothing_new_saved_reads_as_before():
     client = MagicMock()
     with (
@@ -413,3 +438,69 @@ async def test_connection_test_with_nothing_new_saved_reads_as_before():
         ok, message = (await credential_check._security_hub())[:2]
     assert ok and message == "Read AWS Security Hub findings in ap-southeast-2"
     assert client.get_findings.call_args.kwargs == {"MaxResults": 1}
+
+
+# ------------------------------------------------------------------ failing controls
+
+ARN = "arn:aws:s3:::example-bucket"
+CONTROL_FILTERS = {"ResourceId", "ComplianceStatus", "RecordState", "WorkflowStatus"}
+
+
+def _read_controls(config, arns=(ARN,)):
+    client = MagicMock()
+    client.get_findings.return_value = {"Findings": []}
+    with (
+        patch.object(failing_controls, "resolve", return_value=config),
+        patch.object(
+            failing_controls, "securityhub_client", return_value=client
+        ) as make,
+    ):
+        reads = failing_controls.failing_controls(list(arns), 5.0)
+    return reads, client, make
+
+
+def test_failing_controls_with_no_scope_saved_sends_the_same_filters_as_before():
+    reads, client, _ = _read_controls(dict(KEYS))
+    sent = client.get_findings.call_args.kwargs
+    assert sent["MaxResults"] == failing_controls.PAGE
+    assert set(sent["Filters"]) == CONTROL_FILTERS
+    assert sent["Filters"]["ResourceId"] == [{"Value": ARN, "Comparison": "EQUALS"}]
+    assert reads[ARN].scoped is False
+
+
+def test_failing_controls_reads_with_the_saved_products_and_accounts():
+    config = {
+        **KEYS,
+        "product_names": "Security Hub",
+        "account_ids": "111122223333, 123456789012",
+    }
+    reads, client, _ = _read_controls(config, (ARN, f"{ARN}-2"))
+    assert client.get_findings.call_count == 2
+    for call in client.get_findings.call_args_list:
+        sent = call.kwargs["Filters"]
+        assert set(sent) == CONTROL_FILTERS | {"ProductName", "AwsAccountId"}
+        assert sent["AwsAccountId"] == scope.scope_filters(config)["AwsAccountId"]
+        assert sent["ProductName"] == [
+            {"Value": "Security Hub", "Comparison": "EQUALS"}
+        ]
+        assert sent["ComplianceStatus"] == [{"Value": "FAILED", "Comparison": "EQUALS"}]
+    assert all(r.scoped for r in reads.values())
+
+
+def test_failing_controls_with_a_bad_saved_scope_reads_nothing():
+    reads, client, make = _read_controls({**KEYS, "account_ids": "12345"})
+    make.assert_not_called()
+    client.get_findings.assert_not_called()
+    assert reads[ARN].reason == failing_controls.UNSCOPED
+
+
+def test_a_scoped_failing_controls_row_says_what_it_counts():
+    now = datetime.now(timezone.utc)
+    scoped = entity_facts._aws_fact(
+        "arn", ARN, failing_controls.Controls([], 0, False, scoped=True), now
+    )
+    unscoped = entity_facts._aws_fact(
+        "arn", ARN, failing_controls.Controls([], 0, False), now
+    )
+    assert "only the saved products and accounts" in (scoped.facts["failing_controls"])
+    assert "saved products" not in unscoped.facts["failing_controls"]
