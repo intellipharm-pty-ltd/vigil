@@ -155,30 +155,25 @@ def _unavailable(exc: Exception) -> str:
 
 def _client() -> tuple[Any, str]:
     """Built as the poll builds it: explicit keys when both are saved, else the
-    default chain, in the saved Region. One short attempt, so an unreachable
-    endpoint answers quickly."""
-    import boto3
+    default chain, through the saved role when there is one, in the saved Region.
+    One short attempt, so an unreachable endpoint answers quickly."""
     from botocore.config import Config
 
+    from core.integrations.aws_security_hub.scope import (
+        region_of,
+        securityhub_client,
+    )
+
     config = resolve(AWS_SECURITY_HUB)
-    region = config.get("region") or "us-east-1"
-    keys: dict[str, Any] = {}
-    if config.get("access_key_id") and config.get("secret_access_key"):
-        keys = {
-            "aws_access_key_id": config["access_key_id"],
-            "aws_secret_access_key": config["secret_access_key"],
-        }
-    client = boto3.client(
-        "securityhub",
-        region_name=region,
-        config=Config(
+    client = securityhub_client(
+        config,
+        Config(
             connect_timeout=3,
             read_timeout=8,
             retries={"total_max_attempts": 1},
         ),
-        **keys,
     )
-    return client, str(region)
+    return client, region_of(config)
 
 
 def _call(action: str, deadline: float, fn, **kwargs):
@@ -191,6 +186,8 @@ def _call(action: str, deadline: float, fn, **kwargs):
         return fn(**kwargs)
     except ClientError as exc:
         code = str(exc.response.get("Error", {}).get("Code", ""))
+        if getattr(exc, "operation_name", None) == "AssumeRole":
+            action = "sts:AssumeRole"  # the saved role, before any Security Hub call
         logger.error("day1 security hub read %s %s", action, type(exc).__name__)
         if code in _DENIED:
             raise _Stop(f"not checked: denied: {action}") from None

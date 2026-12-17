@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, List, Optional, Union
 
 from core.integrations._base.config import resolve
 from core.integrations.aws_security_hub.descriptor import AWS_SECURITY_HUB
+from core.integrations.aws_security_hub.scope import securityhub_client
 from core.integrations.kev_rows import NotRead
 
 logger = logging.getLogger(__name__)
@@ -120,27 +121,17 @@ def failing_controls(
     before every call (False: the call limit is spent). A refused or unreachable
     call ends the pass: the ARNs after it are not asked. Raises only when the
     client cannot be built."""
-    import boto3
     from botocore.config import Config
 
     config = resolve(AWS_SECURITY_HUB)
-    keys = (
-        {
-            "aws_access_key_id": config["access_key_id"],
-            "aws_secret_access_key": config["secret_access_key"],
-        }
-        if config.get("access_key_id") and config.get("secret_access_key")
-        else {}  # the default credential chain
-    )
-    client = boto3.client(
-        "securityhub",
-        region_name=config.get("region") or "us-east-1",
-        config=Config(
+    # The saved keys, else the default chain; through role_arn when one is saved.
+    client = securityhub_client(
+        config,
+        Config(
             connect_timeout=timeout,
             read_timeout=timeout,
             retries={"total_max_attempts": 1},
         ),
-        **keys,
     )
     out: Dict[str, Union[Controls, NotRead]] = {}
     stopped: Optional[NotRead] = None
