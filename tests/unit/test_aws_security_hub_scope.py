@@ -21,9 +21,20 @@ ROLE = "arn:aws:iam::123456789012:role/example"
 BASE_FILTERS = {"RecordState", "WorkflowStatus", "CreatedAt"}
 
 
+# What the settings hold now; the poll reads it again on every fetch.
+_saved: dict = {}
+
+
+@pytest.fixture(autouse=True)
+def _saved_settings():
+    _saved.clear()
+    with patch.object(ingestion, "resolve", side_effect=lambda *a, **k: dict(_saved)):
+        yield
+
+
 def _service(config):
-    with patch.object(ingestion, "resolve", return_value=dict(config)):
-        return ingestion.AWSSecurityHubIngestion()
+    _saved.update(config)
+    return ingestion.AWSSecurityHubIngestion()
 
 
 def _paging_client():
@@ -191,6 +202,39 @@ async def test_poll_with_a_role_reads_through_one_kept_role_session():
     assert build.call_args.args[0]["role_arn"] == ROLE
     session.client.assert_called_with("securityhub", region_name="ap-southeast-2")
     assert session.client.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_saved_change_applies_at_the_next_poll_and_drops_the_role_session():
+    first, second = MagicMock(), MagicMock()
+    first.client.return_value = _paging_client()
+    second.client.return_value = _paging_client()
+    service = _service({**KEYS, "role_arn": ROLE, "account_ids": "111122223333"})
+    with patch.object(ingestion, "build_session", side_effect=[first, second]) as build:
+        await service.fetch_alerts(limit=10)
+        await service.fetch_alerts(limit=10)  # unchanged: the session is kept
+        _saved.update(account_ids="123456789012", product_names="GuardDuty")
+        await service.fetch_alerts(limit=10)
+    assert build.call_count == 2
+    sent = _filters_sent(second.client.return_value)
+    assert sent["AwsAccountId"] == [{"Value": "123456789012", "Comparison": "EQUALS"}]
+    assert sent["ProductName"] == [{"Value": "GuardDuty", "Comparison": "EQUALS"}]
+
+
+@pytest.mark.asyncio
+async def test_a_role_cleared_after_start_goes_back_to_the_plain_client():
+    session = MagicMock()
+    session.client.return_value = _paging_client()
+    service = _service({**KEYS, "role_arn": ROLE})
+    with (
+        patch.object(ingestion, "build_session", return_value=session),
+        patch("boto3.client", return_value=_paging_client()) as plain,
+    ):
+        await service.fetch_alerts(limit=10)
+        _saved["role_arn"] = ""
+        await service.fetch_alerts(limit=10)
+    assert session.client.call_count == 1
+    plain.assert_called_once()
 
 
 def test_build_session_without_a_role_is_the_plain_base():

@@ -39,6 +39,16 @@ class AWSSecurityHubIngestion(SIEMIngestionService):
         self.config = resolve(AWS_SECURITY_HUB, integration_id=integration_id)
         self._session: Any = None
 
+    def _reload_config(self) -> None:
+        """Read the saved settings again. Federation keeps this service for the
+        life of the daemon, so a saved change applies at the next poll. Any change
+        drops the role session, so a new role, key or Region is never read with
+        the old one."""
+        fresh = resolve(AWS_SECURITY_HUB, integration_id=self.integration_id)
+        if fresh != self.config:
+            self.config = fresh
+            self._session = None
+
     def _role_session(self) -> Any:
         """The role session, built on first use and kept: its credentials renew
         themselves before they expire. None when no role is saved."""
@@ -74,6 +84,7 @@ class AWSSecurityHubIngestion(SIEMIngestionService):
             import boto3  # noqa: F401 - a missing SDK is reported below
             from botocore.exceptions import ClientError
 
+            self._reload_config()
             # Checked before any call: a bad saved value fails the poll.
             scoped = scope_filters(self.config)
 
