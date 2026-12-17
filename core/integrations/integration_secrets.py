@@ -40,6 +40,8 @@ from typing import Dict, Iterable, List, Mapping
 
 from core.config import vigil_path
 from core.integrations._base.descriptor import iter_descriptors
+from core.integrations.extension.ids import SECRET_FIELDS as EXTENSION_SECRET_FIELDS
+from core.integrations.extension.ids import extension_integration_ids
 from core.secrets import get_secret
 from core.storage.config_service import register_integration_secret_redactor
 
@@ -163,7 +165,21 @@ def _secret_fields() -> Dict[str, tuple[str, ...]]:
     for descriptor in iter_descriptors():
         if descriptor.secret_fields:
             merged[descriptor.id] = descriptor.secret_fields
+    # Operator-registered extension connectors (EXTENSION_INTEGRATION_IDS): the
+    # same catalog-only treatment as the loglm entry above. setdefault, so a
+    # built-in id is never overridden.
+    for extension_id in extension_integration_ids():
+        merged.setdefault(extension_id, EXTENSION_SECRET_FIELDS)
     return merged
+
+
+def static_integration_ids() -> frozenset[str]:
+    """Ids this module names literally. Excludes operator-registered ones."""
+    return (
+        frozenset(_CATALOG_ONLY_SECRET_FIELDS)
+        | PROXY_SUPPORTED
+        | frozenset(_ENV_VAR_OVERRIDES)
+    )
 
 
 def _fields_for(integration_id: str) -> Iterable[str]:

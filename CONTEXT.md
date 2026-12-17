@@ -354,6 +354,8 @@ _Avoid_: connector trust (that's **Connector Trust**), permissions
 Which page-extension connector origins Vigil admits into its own page (CSP
 `script-src`/`connect-src`, the SSRF guard) and the short-lived tokens minted to
 them. A supply-chain trust decision about a third party, not a user login.
+The operator also registers the ids of their own connectors
+(`EXTENSION_INTEGRATION_IDS`), which gives each a `<id>.view` permission.
 _Avoid_: auth, extension auth
 
 **Integration** (`integrations`):
