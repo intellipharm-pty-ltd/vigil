@@ -95,6 +95,9 @@ jobs:
           set -euo pipefail
           dir="$RUNNER_TEMP/docker-config-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           mkdir -p "$dir"
+          # An explicit empty credsStore keeps Docker from handing the token to a credential
+          # helper the runner may have (pass, secretservice): it is stored in this file only.
+          printf '{"auths":{},"credsStore":""}\n' > "$dir/config.json"
           echo "DOCKER_CONFIG=$dir" >> "$GITHUB_ENV"
 
       - name: Resolve the version
@@ -261,4 +264,7 @@ jobs:
 
       - name: Remove this job's registry login
         if: always()
-        run: rm -rf "$DOCKER_CONFIG"
+        run: |
+          # Only the login file: buildx keeps its builder metadata in this directory, and its own
+          # post-job cleanup needs it.
+          rm -f "$DOCKER_CONFIG/config.json"
