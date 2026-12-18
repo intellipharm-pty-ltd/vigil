@@ -9,11 +9,12 @@
 # files, for a person to merge by hand; GitHub emails a failed scheduled run to
 # whoever last changed its schedule.
 #
-# Needs the repository secret UPSTREAM_SYNC_TOKEN: a fine-grained token (or a
-# GitHub App token) for this repository with Contents, Pull requests and
-# Workflows read and write. GITHUB_TOKEN can't do it: it may not push
-# upstream's workflow-file changes, a PR it opens starts no required checks,
-# and this repository doesn't let Actions open PRs.
+# Runs as the organisation's GitHub App, whose client ID and private key are the
+# secrets IPH_APP_CLIENT and IPH_APP_SECRET. The app must be installed on this
+# repository with Contents, Pull requests and Workflows read and write.
+# GITHUB_TOKEN can't do it: it may not push upstream's workflow-file changes, a
+# PR it opens starts no required checks, and this repository doesn't let
+# Actions open PRs.
 #
 # The job never runs in the upstream repository itself.
 
@@ -41,24 +42,36 @@ jobs:
     if: github.repository != 'Vigil-SOC/vigil'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    env:
-      GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
     steps:
-      - name: Require the sync token
+      - name: Require the app secrets
+        env:
+          APP_CLIENT: ${{ secrets.IPH_APP_CLIENT }}
+          APP_KEY: ${{ secrets.IPH_APP_SECRET }}
         run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::error::Repository secret UPSTREAM_SYNC_TOKEN is not set. See the comment at the top of .github/workflows/upstream-sync.yml."
+          if [ -z "$APP_CLIENT" ] || [ -z "$APP_KEY" ]; then
+            echo "::error::Secrets IPH_APP_CLIENT and IPH_APP_SECRET are not available to this repository. See the comment at the top of .github/workflows/upstream-sync.yml."
             exit 1
           fi
+
+      - name: Get an app token for this repository
+        id: app-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.IPH_APP_CLIENT }}
+          private-key: ${{ secrets.IPH_APP_SECRET }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
 
       - name: Check out main
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+          token: ${{ steps.app-token.outputs.token }}
 
       - name: Merge upstream and open or refresh the PR
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
