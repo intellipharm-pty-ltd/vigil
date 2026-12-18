@@ -23,11 +23,15 @@
 # PutImage, BatchGetImage, GetDownloadUrlForLayer, DescribeImages, ListImageReferrers),
 # and kms:Sign, kms:GetPublicKey and kms:DescribeKey on the key.
 #
-# Triggers: pushing a v* tag (v1.4.0 builds image tag 1.4.0), or a manual run from main
-# with a version and, optionally, the commit to build (it must be on main). A manual run
-# from any other ref, including a tag, is skipped. The image tag is
-# the version. An immutable repository refuses a tag it already holds, and so does this
-# workflow, before it builds.
+# Triggers: pushing a v* tag (v1.4.0 builds image tag 1.4.0), or a manual run from main with a
+# version and, optionally, the commit to build (it must be on main). A manual run from any other
+# ref, including a tag, is skipped. Protect v* tags with a tag ruleset that only trusted
+# maintainers can create: the OIDC trust lets any v* tag run assume the role, and GitHub loads
+# this file from the tagged commit.
+#
+# The image is pushed by digest first, signed and verified, and only then tagged with the
+# version, so an unsigned image is never pullable by tag. An immutable repository refuses a
+# tag it already holds, and so does this workflow, before it builds.
 #
 # cosign is pinned to v3.1.7. Signing uploads an entry (digest, signature, public key) to the
 # public Rekor log, the cosign default. The signature is checked once with a plain
@@ -53,7 +57,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: publish-ecr-${{ github.ref }}
+  # One run per version: a tag push and a manual run for the same version queue, and runs for
+  # different versions never cancel each other.
+  group: publish-ecr-${{ inputs.version || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -91,11 +97,16 @@ jobs:
           else
             version="${GITHUB_REF_NAME#v}"
           fi
-          printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$' \
-            || { echo "::error::version '$version' is not X.Y.Z"; exit 1; }
+          # Match the whole value (bash =~ anchors the string, not each line), within Docker's
+          # 128-character tag limit.
+          re='^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$'
+          if [[ ! "$version" =~ $re ]] || [ "${#version}" -gt 128 ]; then
+            echo "::error::version is not X.Y.Z (at most 128 characters)"; exit 1
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Checkout
+        id: co
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.build_ref || github.sha }}
@@ -106,8 +117,8 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         run: |
           set -euo pipefail
-          git fetch --no-tags origin main
-          git merge-base --is-ancestor HEAD FETCH_HEAD \
+          # The full-depth checkout already holds refs/remotes/origin/main.
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main \
             || { echo "::error::$(git rev-parse HEAD) is not on main; refusing to sign it"; exit 1; }
 
       - name: Configure AWS credentials (GitHub OIDC, no stored keys)
@@ -127,7 +138,8 @@ jobs:
           VERSION: ${{ steps.v.outputs.version }}
         run: |
           set -uo pipefail
-          out=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids "imageTag=$VERSION" \
+          # The registry the push targets: its account id is the first label of the host name.
+          out=$(aws ecr describe-images --registry-id "${ECR_REGISTRY%%.*}" --repository-name "$ECR_REPOSITORY" --image-ids "imageTag=$VERSION" \
             --query 'imageDetails[0].imageDigest' --output text 2>&1) && rc=0 || rc=$?
           if [ "$rc" -eq 0 ]; then
             echo "::error::$ECR_REPOSITORY:$VERSION already exists ($out). The repository is immutable: cut a new version, do not retag."
@@ -154,20 +166,21 @@ jobs:
         with:
           context: .
           file: infra/docker/Dockerfile.backend
-          push: true
           platforms: linux/arm64
+          # Push the index by digest, without the release tag: the tag is attached only after
+          # the digest is signed and verified, so an unsigned image is never pullable by tag.
+          outputs: type=image,name=${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }},push-by-digest=true,name-canonical=true,push=true
           # Attestations make the pushed object an OCI index (the image manifest plus the
           # attestation manifests), so consumers that expect an index with a linux/arm64
           # entry get one.
           provenance: mode=max
           sbom: true # SPDX SBOM, inside the index
-          tags: ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ steps.v.outputs.version }}
           labels: |
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ steps.co.outputs.commit }}
             org.opencontainers.image.title=vigil-backend
             org.opencontainers.image.description=Vigil SOC - FastAPI backend + bundled SPA
             org.opencontainers.image.vendor=Vigil-SOC
-            org.opencontainers.image.source=https://github.com/Vigil-SOC/vigil
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.v.outputs.version }}
             org.opencontainers.image.licenses=Apache-2.0
           cache-from: type=gha
@@ -190,6 +203,14 @@ jobs:
         with:
           cosign-release: v3.1.7
 
+      # The build can outlast the one-hour default STS session: take a fresh one for KMS.
+      - name: Refresh AWS credentials before signing
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION_VAR }}
+          role-session-name: publish-ecr-sign-${{ github.run_id }}
+
       - name: Sign the index digest with the KMS key
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
@@ -200,13 +221,28 @@ jobs:
       - name: Verify the signature
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
-          VERSION: ${{ steps.v.outputs.version }}
         run: |
           set -euo pipefail
           cosign verify --key "$COSIGN_KEY_REF" "$ECR_REGISTRY/$ECR_REPOSITORY@$DIGEST" > /dev/null
+
+      - name: Tag the verified digest
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          # imagetools create keeps the index digest, so the tag points at what was signed.
+          docker buildx imagetools create --tag "$ECR_REGISTRY/$ECR_REPOSITORY:$VERSION" "$ECR_REGISTRY/$ECR_REPOSITORY@$DIGEST"
+          tagged=$(aws ecr describe-images --registry-id "${ECR_REGISTRY%%.*}" --repository-name "$ECR_REPOSITORY" \
+            --image-ids "imageTag=$VERSION" --query 'imageDetails[0].imageDigest' --output text)
+          [ "$tagged" = "$DIGEST" ] || { echo "::error::$VERSION is $tagged, expected $DIGEST"; exit 1; }
           {
             echo "### Published $ECR_REPOSITORY:$VERSION"
             echo
             echo "- digest: \`$DIGEST\`"
             echo "- signed with: \`$COSIGN_KEY_REF\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the registry login
+        if: always()
+        run: docker logout "$ECR_REGISTRY" || true
