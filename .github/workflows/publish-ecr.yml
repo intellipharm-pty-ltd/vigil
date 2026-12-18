@@ -19,7 +19,7 @@
 #                           image builds natively; on any other architecture QEMU is set up)
 #
 # The role needs ecr:GetAuthorizationToken, the repository push and pull actions
-# (BatchCheckLayerAvailability, InitiateLayerUpload, UploadLayerPart, CompleteLayerUpload,
+# (DescribeRepositories, BatchCheckLayerAvailability, InitiateLayerUpload, UploadLayerPart, CompleteLayerUpload,
 # PutImage, BatchGetImage, GetDownloadUrlForLayer, DescribeImages, ListImageReferrers),
 # and kms:Sign, kms:GetPublicKey and kms:DescribeKey on the key.
 #
@@ -88,6 +88,15 @@ jobs:
       INPUT_VERSION: ${{ inputs.version }}
       INPUT_BUILD_REF: ${{ inputs.build_ref }}
     steps:
+      # Registry logins live in a directory of this job's own, so a persistent runner's
+      # shared Docker config is never read, overwritten or cleared.
+      - name: Isolate the Docker config
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/docker-config-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p "$dir"
+          echo "DOCKER_CONFIG=$dir" >> "$GITHUB_ENV"
+
       - name: Resolve the version
         id: v
         run: |
@@ -140,6 +149,11 @@ jobs:
           VERSION: ${{ steps.v.outputs.version }}
         run: |
           set -uo pipefail
+          # The check below is not atomic with the tag write; an immutable repository is what
+          # makes ECR reject a conflicting write, so insist on it.
+          mutability=$(aws ecr describe-repositories --registry-id "${ECR_REGISTRY%%.*}" --repository-names "$ECR_REPOSITORY" \
+            --query 'repositories[0].imageTagMutability' --output text 2>&1) || { echo "::error::describe-repositories failed: $mutability"; exit 1; }
+          [ "$mutability" = IMMUTABLE ] || { echo "::error::$ECR_REPOSITORY must have immutable tags (it is $mutability)"; exit 1; }
           # The registry the push targets: its account id is the first label of the host name.
           out=$(aws ecr describe-images --registry-id "${ECR_REGISTRY%%.*}" --repository-name "$ECR_REPOSITORY" --image-ids "imageTag=$VERSION" \
             --query 'imageDetails[0].imageDigest' --output text 2>&1) && rc=0 || rc=$?
@@ -245,6 +259,6 @@ jobs:
             echo "- signed with: \`$COSIGN_KEY_REF\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Remove the registry login
+      - name: Remove this job's registry login
         if: always()
-        run: docker logout "$ECR_REGISTRY" || true
+        run: rm -rf "$DOCKER_CONFIG"
