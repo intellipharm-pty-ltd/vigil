@@ -72,6 +72,8 @@ jobs:
       - name: Merge upstream and open or refresh the PR
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          # gh would otherwise pick the `upstream` remote added below and act on Vigil-SOC/vigil.
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
