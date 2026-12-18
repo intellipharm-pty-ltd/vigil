@@ -24,7 +24,8 @@
 # and kms:Sign, kms:GetPublicKey and kms:DescribeKey on the key.
 #
 # Triggers: pushing a v* tag (v1.4.0 builds image tag 1.4.0), or a manual run from main
-# with a version and, optionally, the commit to build (it must be on main). The image tag is
+# with a version and, optionally, the commit to build (it must be on main). A manual run
+# from any other ref, including a tag, is skipped. The image tag is
 # the version. An immutable repository refuses a tag it already holds, and so does this
 # workflow, before it builds.
 #
@@ -60,6 +61,7 @@ jobs:
     name: Build, push and sign (linux/arm64)
     if: >-
       github.repository != 'Vigil-SOC/vigil'
+      && (github.event_name == 'push' || github.ref == 'refs/heads/main')
       && vars.ECR_PUBLISH_ROLE_ARN != ''
       && vars.ECR_PUBLISH_REGION != ''
       && vars.ECR_PUBLISH_REGISTRY != ''
