@@ -57,9 +57,10 @@ permissions:
   contents: read
 
 concurrency:
-  # One run per version: a tag push and a manual run for the same version queue, and runs for
-  # different versions never cancel each other.
-  group: publish-ecr-${{ inputs.version || github.ref_name }}
+  # One publish at a time. The tag and the manual input spell the same version differently
+  # (v1.4.0, 1.4.0), so a per-version key would let the two race for one immutable tag.
+  # Publishes are rare; a queued run waits, and only one run can wait.
+  group: publish-ecr
   cancel-in-progress: false
 
 jobs:
@@ -113,10 +114,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: A manual build must be a commit on main
-        if: github.event_name == 'workflow_dispatch'
+      - name: Only a commit on main is built and signed
         run: |
           set -euo pipefail
+          # Defence in depth for tag pushes: the real control is the tag ruleset and the OIDC
+          # trust, because GitHub loads this file from the tagged commit.
           # The full-depth checkout already holds refs/remotes/origin/main.
           git merge-base --is-ancestor HEAD refs/remotes/origin/main \
             || { echo "::error::$(git rev-parse HEAD) is not on main; refusing to sign it"; exit 1; }
