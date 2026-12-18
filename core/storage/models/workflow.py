@@ -299,6 +299,10 @@ class WorkflowRun(Base):
     # Why the model path stopped the run, for the console's table to word. Null on a
     # run a model call did not stop, and on every run that ended before this column.
     stop_cause: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # How the run ended (#6503): its disposition as the terminal said it, and where
+    # present the word it asked for, why the review held it, and who stopped it.
+    # Every key is present only when known. Null on a run that said none of them.
+    ending: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
     # What the run's report stands on, from its terminal (#4962): whether the turn cap
     # ended it, the cited refs it holds, and its review's grounding. Null is unsaid,
     # never false: a run before these columns, or a plugin that does not cite or ground.
@@ -322,6 +326,10 @@ class WorkflowRun(Base):
     # The sign-in the run started from (a handoff run inherits its source's), so a
     # compromise ending can find it. Null for schedule and alert runs and old rows.
     sign_in_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # A compose run's WMI steps, read from Defender's event data by the Caught pass
+    # (#6452): the PsExec/WMI rule's block and audit rows, and per step whether the
+    # read ran. Never Findings. Null on a run never searched.
+    event_blocks: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
 
     __table_args__ = (
         Index(

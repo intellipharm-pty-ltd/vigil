@@ -106,7 +106,7 @@ SECURITY_DETECTION_TOOLS = [
                 },
                 "crown_jewel": {
                     "type": "string",
-                    "description": "By-layer path: a declared crown jewel's name. Adds crown_jewel: for each entry of its administered_by, T1021.002, T1047 and T1021.001 as caught, prevented, partly_caught, alert_seen_technique_not_matched, seen_at_tactic_level, missed or not_checked (with the reason), each step's source, target, time, run and alerts, and the blocks a cited alert recorded (blocked, tied to the step; blocks_beside, not tied; prevented: a tied block and a reported failure; from Defender, not yet run against a real tenant); summary; test_next (not checked, then missed, then partly caught, each naming a listed source and target, needs_person when the crown-jewel hold refuses it); cannot_test (what must change first); could_not_read. An unknown name lists the declared crown jewels. Implies by_layer; nothing starts.",
+                    "description": "By-layer path: a declared crown jewel's name. Adds crown_jewel: for each entry of its administered_by, T1021.002, T1047 and T1021.001 as caught, prevented, partly_caught, alert_seen_technique_not_matched, seen_at_tactic_level, missed or not_checked (with the reason), each step's source, target, time, run and alerts, and the blocks a cited alert recorded (blocked, tied to the step; blocks_beside, not tied; prevented: a tied block and a reported failure; from Defender, not yet run against a real tenant; on a T1047 step, also Defender's PsExec/WMI rule's blocks without an alert, its blocks_read line and two unknown lines: the earlier blocks on this host could not be read, blocked earlier in this hour); summary; test_next (not checked, then missed, then partly caught, each naming a listed source and target, needs_person when the crown-jewel hold refuses it); cannot_test (what must change first); could_not_read. An unknown name lists the declared crown jewels. Implies by_layer; nothing starts.",
                 },
                 "engagement_id": {
                     "type": "string",
@@ -1145,7 +1145,7 @@ APPROVAL_TOOLS = [
     },
     {
         "name": "get_approval_stats",
-        "description": "Get statistics about approval actions including total, pending, approved, rejected, and executed counts.",
+        "description": "Get statistics about approval actions including total, pending, approved, rejected, executed, accepted (recorded, nothing ran) and not_taken counts, and counts by disposition.",
         "input_schema": {"type": "object", "properties": {}},
     },
 ]
@@ -1229,6 +1229,37 @@ MEMORY_TOOLS = [
             "`caller_kind` and `caller_id`: every read is audited."
         ),
         "input_schema": RECALL_PARAMETERS,
+    },
+    # The entity lookup (#6473); the harness's run-start read takes the same tool
+    # with entity_keys instead (core/agents/tool_registry.py, _entity_facts).
+    {
+        "name": "read_entity_facts",
+        "description": (
+            "What is known about Entity Keys (`type:value`): the declared site "
+            "(zone, crown jewel, owner) first, then source facts with source and "
+            "age, then what is not known and why. Facts are current. With `at` "
+            "(ISO 8601), an internal `ip:` key also gets the hosts sources saw "
+            "holding it near then; two or more means shared or reassigned. "
+            "External addresses are not known; loopback and link-local are "
+            "refused. Not known is not 'nothing to worry about', and nothing "
+            "here changes a verdict."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "entities": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Entity Keys as `type:value`",
+                },
+                "at": {
+                    "type": "string",
+                    "description": "Optional ISO 8601 time to answer `ip:` keys "
+                    "for, e.g. 2026-12-17T09:00:00Z; a time with no zone is UTC",
+                },
+            },
+            "required": ["entities"],
+        },
     },
     {
         "name": "check_hunt_coverage",

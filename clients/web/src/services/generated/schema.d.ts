@@ -946,6 +946,9 @@ export interface paths {
          *     isolation or account disable names a resolved candidate (``candidate``);
          *     its call runs at once, as the approver, and the action returned says what
          *     the vendor answered. A failed one may be approved again.
+         *
+         *     A step Vigil cannot carry out (``can_carry_out`` false) is refused with 409
+         *     unless ``record_only`` is set, which records it as accepted: nothing runs.
          */
         post: operations["post_api_approvals_action_id_approve"];
         delete?: never;
@@ -2451,9 +2454,11 @@ export interface paths {
          * @description One page of the case queue, plus the strip.
          *
          *     Default is cases that are not closed. One ``needs_you()`` read supplies
-         *     the case ids that sort first; then resolution time left ascending, rows
-         *     with no SLA last, then last activity descending. The same set marks
-         *     ``needs_you`` on each row. Page size defaults to the repository limit.
+         *     the case ids, in that list's order, which sort first; then resolution time
+         *     left ascending, rows with no SLA last, then last activity descending. The
+         *     same read marks ``needs_you`` on each row and, from its most urgent item,
+         *     ``needs_you_reason`` and ``needs_you_group``. Page size defaults to the
+         *     repository limit.
          *     ``needs_you=true`` keeps just those cases, and ``kind`` keeps cases whose
          *     latest investigation ran a workflow of that ``run_kind`` (none when no
          *     workflow has it); both compose with the other filters. ``working=true``
@@ -3081,6 +3086,32 @@ export interface paths {
          * @description Close case with closure metadata.
          */
         post: operations["post_api_cases_case_id_close"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cases/{case_id}/closure-dispositions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Closure Dispositions
+         * @description The disposition block a close now would append, or empty when it would not.
+         *
+         *     The same text ``close_case`` appends, including Not taken for an ask this
+         *     close would settle. Empty when that text is already the latest block.
+         *     Read-only: the record of who accepted what is not a field the closer edits.
+         *     A caller who cannot read the case gets no text. A recommendation on a case
+         *     the caller cannot read is left out; the close itself stores the full list.
+         */
+        get: operations["get_api_cases_case_id_closure-dispositions"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -7116,6 +7147,9 @@ export interface paths {
          *       its first call: every server with eager connect off, and one held back
          *       for setup until this process next uses it (the fetch may have run in
          *       another worker). Not down;
+         *     * ``not_configured`` when its last connect stopped at the credential gate:
+         *       switched on, waiting for the settings it needs (``missing_credentials``
+         *       names them). Not down: saving them starts it;
          *     * ``disconnected`` otherwise. With no MCP client every server is: the
          *       catalog has no session state of its own.
          */
@@ -10597,6 +10631,9 @@ export interface paths {
          *     isolation or account disable names a resolved candidate (``candidate``);
          *     its call runs at once, as the approver, and the action returned says what
          *     the vendor answered. A failed one may be approved again.
+         *
+         *     A step Vigil cannot carry out (``can_carry_out`` false) is refused with 409
+         *     unless ``record_only`` is set, which records it as accepted: nothing runs.
          */
         post: operations["post_api_v1_approvals_action_id_approve"];
         delete?: never;
@@ -10909,9 +10946,11 @@ export interface paths {
          * @description One page of the case queue, plus the strip.
          *
          *     Default is cases that are not closed. One ``needs_you()`` read supplies
-         *     the case ids that sort first; then resolution time left ascending, rows
-         *     with no SLA last, then last activity descending. The same set marks
-         *     ``needs_you`` on each row. Page size defaults to the repository limit.
+         *     the case ids, in that list's order, which sort first; then resolution time
+         *     left ascending, rows with no SLA last, then last activity descending. The
+         *     same read marks ``needs_you`` on each row and, from its most urgent item,
+         *     ``needs_you_reason`` and ``needs_you_group``. Page size defaults to the
+         *     repository limit.
          *     ``needs_you=true`` keeps just those cases, and ``kind`` keeps cases whose
          *     latest investigation ran a workflow of that ``run_kind`` (none when no
          *     workflow has it); both compose with the other filters. ``working=true``
@@ -11295,6 +11334,32 @@ export interface paths {
          * @description Close case with closure metadata.
          */
         post: operations["post_api_v1_cases_case_id_close"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/closure-dispositions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Closure Dispositions
+         * @description The disposition block a close now would append, or empty when it would not.
+         *
+         *     The same text ``close_case`` appends, including Not taken for an ask this
+         *     close would settle. Empty when that text is already the latest block.
+         *     Read-only: the record of who accepted what is not a field the closer edits.
+         *     A caller who cannot read the case gets no text. A recommendation on a case
+         *     the caller cannot read is left out; the close itself stores the full list.
+         */
+        get: operations["get_api_v1_cases_case_id_closure-dispositions"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -13013,6 +13078,12 @@ export interface components {
              * @description An isolation or account disable: the id of the stored candidate (parameters.containment.candidates) to act on. May be omitted when there is one.
              */
             candidate?: string | null;
+            /**
+             * Record Only
+             * @description False (the default) expects Vigil to carry the step out: a step with no carrier is refused with 409, as before. True records an acceptance only, for a step with no carrier: it is set to accepted, nothing runs, and four-eyes and holds do not apply. 409 naming the current carrier state when it does not match what was expected; the row stays pending.
+             * @default false
+             */
+            record_only: boolean;
         };
         /**
          * AuditEntry
@@ -14194,6 +14265,10 @@ export interface components {
              * @default false
              */
             needs_you: boolean;
+            /** Needs You Group */
+            needs_you_group?: ("alarm" | "not_settled" | "held_dismissal") | null;
+            /** Needs You Reason */
+            needs_you_reason?: string | null;
             /** Owner Cannot Read */
             owner_cannot_read?: boolean | null;
             /** Owner On Team */
@@ -15133,6 +15208,15 @@ export interface components {
          * @enum {string}
          */
         ClosureCategory: "resolved" | "false_positive" | "duplicate" | "unable_to_resolve" | "unspecified";
+        /**
+         * ClosureDispositionsResponse
+         * @description The disposition block closing this case now would append. Empty when
+         *     there is nothing to record. Not a field the closer edits.
+         */
+        ClosureDispositionsResponse: {
+            /** Text */
+            text: string;
+        };
         /**
          * ClosureInfo
          * @description Close case with metadata.
@@ -18902,6 +18986,11 @@ export interface components {
              */
             args?: string | null;
             /**
+             * Can Carry Out
+             * @description An approval or checkpoint: whether Vigil can carry the step out. False is a recommendation: Accept records it as accepted, not carried out.
+             */
+            can_carry_out?: boolean | null;
+            /**
              * Case Id
              * @description The first of case_ids: the case that asked.
              */
@@ -18931,10 +19020,20 @@ export interface components {
              */
             created_at: string;
             /**
+             * Disposition
+             * @description An approval or checkpoint: always proposed here. None for parked and open_case.
+             */
+            disposition?: string | null;
+            /**
              * Finding Id
              * @description The first stored alert the approval's evidence names, so an item with no case can open it.
              */
             finding_id?: string | null;
+            /**
+             * Group
+             * @description Which wait an open_case run ending is: an alarm, a run that did not settle, or a held dismissal. Absent on an ask and on a demo case.
+             */
+            group?: ("alarm" | "not_settled" | "held_dismissal") | null;
             /**
              * Hypotheses
              * @description A hypothesis approval's explanations, each with where it came from; base_rate is the benign one to beat.
@@ -18942,7 +19041,7 @@ export interface components {
             hypotheses?: components["schemas"]["NeedsYouHypothesis"][];
             /**
              * Kind
-             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. open_case: a demo-mode case that is not closed, answered by opening the case; its source_id is the case id.
+             * @description recommendation: a pending action nothing in Vigil executes, answered by acting in your own tools and closing its case. parked: a hunt stopped at a limit, answered with Keep going on its case; its source_id is the run id. open_case: a case that waits on a person, answered by opening it, or a demo-mode case that is not closed. Its source_id is the case id. It offers no approve or reject.
              * @enum {string}
              */
             kind: "approval" | "checkpoint" | "recommendation" | "parked" | "open_case";
@@ -19361,6 +19460,11 @@ export interface components {
             /** Approved By */
             approved_by?: string | null;
             /**
+             * Can Carry Out
+             * @description Whether Vigil can carry the step out: a carrier is bound for it, or its run or rollout acts on the answer.
+             */
+            can_carry_out?: boolean | null;
+            /**
              * Confidence
              * @description The step score's value (parameters.step_score.value) on a containment an investigation filed; null on a row without one.
              */
@@ -19371,6 +19475,11 @@ export interface components {
             created_by?: string | null;
             /** Description */
             description?: string | null;
+            /**
+             * Disposition
+             * @description What became of the step, read from status and who ended it: proposed (pending); accepted (approved, executed, failed or accepted: an accepted status was recorded and nothing ran); rejected (a person or an agent's reject tool decided it); not_taken (left unanswered at a close or expiry); ended (a run withdrew it or the reason is not stored: read rejection_reason).
+             */
+            disposition?: ("proposed" | "accepted" | "rejected" | "not_taken" | "ended") | null;
             /** Evidence */
             evidence?: unknown | null;
             /** Executed At */
@@ -22712,6 +22821,8 @@ export interface components {
         };
         /** TerminalUpdate */
         TerminalUpdate: {
+            /** Asked */
+            asked?: unknown | null;
             /** Blind Spots */
             blind_spots?: unknown | null;
             /** Capped */
@@ -22732,6 +22843,8 @@ export interface components {
             guide_questions?: unknown | null;
             /** Handoffs */
             handoffs?: components["schemas"]["TerminalHandoff"][];
+            /** Held Because */
+            held_because?: unknown | null;
             /** Outcome */
             outcome: string;
             /** Proposed Actions */
@@ -22743,6 +22856,8 @@ export interface components {
             reason: string;
             /** Stop Cause */
             stop_cause?: string | null;
+            /** Stopped By */
+            stopped_by?: unknown | null;
             /**
              * Summary
              * @default
@@ -25392,7 +25507,7 @@ export interface operations {
     get_api_approvals: {
         parameters: {
             query?: {
-                /** @description Filter by status: pending | approved | rejected | executed | failed. */
+                /** @description Filter by stored status: pending | approved | rejected | executed | failed | accepted | not_taken. accepted is a recorded acceptance nothing ran; not_taken was left unanswered at a close. Each row's disposition reads them together with legacy rejected rows. */
                 status?: string | null;
                 /** @description Restrict to approvals linked to this workflow run. */
                 workflow_run_id?: string | null;
@@ -29053,6 +29168,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_cases_case_id_closure-dispositions": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClosureDispositionsResponse"];
                 };
             };
             /** @description Validation Error */
@@ -42749,7 +42897,7 @@ export interface operations {
     get_api_v1_approvals: {
         parameters: {
             query?: {
-                /** @description Filter by status: pending | approved | rejected | executed | failed. */
+                /** @description Filter by stored status: pending | approved | rejected | executed | failed | accepted | not_taken. accepted is a recorded acceptance nothing ran; not_taken was left unanswered at a close. Each row's disposition reads them together with legacy rejected rows. */
                 status?: string | null;
                 /** @description Restrict to approvals linked to this workflow run. */
                 workflow_run_id?: string | null;
@@ -43988,6 +44136,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseConflictResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "get_api_v1_cases_case_id_closure-dispositions": {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClosureDispositionsResponse"];
                 };
             };
             /** @description Validation Error */
