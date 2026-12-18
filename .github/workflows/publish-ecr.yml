@@ -1,0 +1,210 @@
+# .github/workflows/publish-ecr.yml
+#
+# Fork only, opt-in. Builds the backend image the same way build-images.yml does
+# (infra/docker/Dockerfile.backend, VIGIL_VERSION and PYTHON_VERSION build args, SPDX SBOM),
+# for linux/arm64 only, pushes it by digest to ONE Amazon ECR repository, and signs the
+# multi-arch index digest with an AWS KMS cosign key. It lives in its own file so the
+# weekly upstream sync never conflicts with it.
+#
+# Nothing happens until every repository variable below is set (the job is skipped), and the
+# job never runs in the upstream repository. No account, role or registry is named here.
+#
+#   ECR_PUBLISH_ROLE_ARN    IAM role to assume with GitHub OIDC (no stored keys). Its trust
+#                           must allow this repository on refs/heads/main and refs/tags/v*
+#   ECR_PUBLISH_REGION      Region of the registry and the KMS key
+#   ECR_PUBLISH_REGISTRY    <account>.dkr.ecr.<region>.amazonaws.com
+#   ECR_PUBLISH_REPOSITORY  Repository name, for example team/backend
+#   ECR_PUBLISH_COSIGN_KEY  cosign key reference, awskms:///<alias, key id or ARN>
+#   ECR_PUBLISH_RUNNER      Optional runner label (default ubuntu-24.04-arm, so the arm64
+#                           image builds natively; on any other architecture QEMU is set up)
+#
+# The role needs ecr:GetAuthorizationToken, the repository push and pull actions
+# (BatchCheckLayerAvailability, InitiateLayerUpload, UploadLayerPart, CompleteLayerUpload,
+# PutImage, BatchGetImage, GetDownloadUrlForLayer, DescribeImages, ListImageReferrers),
+# and kms:Sign, kms:GetPublicKey and kms:DescribeKey on the key.
+#
+# Triggers: pushing a v* tag (v1.4.0 builds image tag 1.4.0), or a manual run from main
+# with a version and, optionally, the commit to build (it must be on main). The image tag is
+# the version. An immutable repository refuses a tag it already holds, and so does this
+# workflow, before it builds.
+#
+# cosign is pinned to v3.1.7. Signing uploads an entry (digest, signature, public key) to the
+# public Rekor log, the cosign default. The signature is checked once with a plain
+# `cosign verify --key` before the run succeeds.
+
+name: Publish to ECR
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Image tag, no leading v (for example 1.4.0)"
+        type: string
+        required: true
+      build_ref:
+        description: "Commit to build; must be on main. Defaults to the commit the run starts from"
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-ecr-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build, push and sign (linux/arm64)
+    if: >-
+      github.repository != 'Vigil-SOC/vigil'
+      && vars.ECR_PUBLISH_ROLE_ARN != ''
+      && vars.ECR_PUBLISH_REGION != ''
+      && vars.ECR_PUBLISH_REGISTRY != ''
+      && vars.ECR_PUBLISH_REPOSITORY != ''
+      && vars.ECR_PUBLISH_COSIGN_KEY != ''
+    runs-on: ${{ vars.ECR_PUBLISH_RUNNER || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write # GitHub OIDC token for the AWS role
+    env:
+      AWS_ROLE_ARN: ${{ vars.ECR_PUBLISH_ROLE_ARN }}
+      AWS_REGION_VAR: ${{ vars.ECR_PUBLISH_REGION }}
+      ECR_REGISTRY: ${{ vars.ECR_PUBLISH_REGISTRY }}
+      ECR_REPOSITORY: ${{ vars.ECR_PUBLISH_REPOSITORY }}
+      COSIGN_KEY_REF: ${{ vars.ECR_PUBLISH_COSIGN_KEY }}
+      INPUT_VERSION: ${{ inputs.version }}
+      INPUT_BUILD_REF: ${{ inputs.build_ref }}
+    steps:
+      - name: Resolve the version
+        id: v
+        run: |
+          set -euo pipefail
+          case "$COSIGN_KEY_REF" in awskms:///*) ;; *) echo "::error::ECR_PUBLISH_COSIGN_KEY must be awskms:///<alias, key id or ARN>"; exit 1 ;; esac
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            version="$INPUT_VERSION"
+          else
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$' \
+            || { echo "::error::version '$version' is not X.Y.Z"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.build_ref || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: A manual build must be a commit on main
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor HEAD FETCH_HEAD \
+            || { echo "::error::$(git rev-parse HEAD) is not on main; refusing to sign it"; exit 1; }
+
+      - name: Configure AWS credentials (GitHub OIDC, no stored keys)
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION_VAR }}
+          role-session-name: publish-ecr-${{ github.run_id }}
+
+      - name: Log in to the ECR registry
+        run: |
+          set -euo pipefail
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+
+      - name: Refuse to rebuild a tag that already exists
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -uo pipefail
+          out=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids "imageTag=$VERSION" \
+            --query 'imageDetails[0].imageDigest' --output text 2>&1) && rc=0 || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "::error::$ECR_REPOSITORY:$VERSION already exists ($out). The repository is immutable: cut a new version, do not retag."
+            exit 1
+          fi
+          case "$out" in *ImageNotFoundException*) echo "$VERSION is free" ;; *) echo "::error::describe-images failed: $out"; exit 1 ;; esac
+
+      - name: Set up QEMU (only off an arm64 runner)
+        if: runner.arch != 'ARM64'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Read the Python pin
+        id: pin
+        run: echo "version=$(tr -d '[:space:]' < .python-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push backend
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infra/docker/Dockerfile.backend
+          push: true
+          platforms: linux/arm64
+          # Attestations make the pushed object an OCI index (the image manifest plus the
+          # attestation manifests), so consumers that expect an index with a linux/arm64
+          # entry get one.
+          provenance: mode=max
+          sbom: true # SPDX SBOM, inside the index
+          tags: ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ steps.v.outputs.version }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=vigil-backend
+            org.opencontainers.image.description=Vigil SOC - FastAPI backend + bundled SPA
+            org.opencontainers.image.vendor=Vigil-SOC
+            org.opencontainers.image.source=https://github.com/Vigil-SOC/vigil
+            org.opencontainers.image.version=${{ steps.v.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          build-args: |
+            VIGIL_VERSION=${{ steps.v.outputs.version }}
+            PYTHON_VERSION=${{ steps.pin.outputs.version }}
+
+      - name: Check the pushed object is an index with a linux/arm64 entry
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$'
+          docker buildx imagetools inspect --raw "$ECR_REGISTRY/$ECR_REPOSITORY@$DIGEST" \
+            | jq -e '[.manifests[]? | select(.platform.os == "linux" and .platform.architecture == "arm64")] | length > 0'
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+
+      - name: Sign the index digest with the KMS key
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          cosign sign --yes --key "$COSIGN_KEY_REF" "$ECR_REGISTRY/$ECR_REPOSITORY@$DIGEST"
+
+      - name: Verify the signature
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          cosign verify --key "$COSIGN_KEY_REF" "$ECR_REGISTRY/$ECR_REPOSITORY@$DIGEST" > /dev/null
+          {
+            echo "### Published $ECR_REPOSITORY:$VERSION"
+            echo
+            echo "- digest: \`$DIGEST\`"
+            echo "- signed with: \`$COSIGN_KEY_REF\`"
+          } >> "$GITHUB_STEP_SUMMARY"
