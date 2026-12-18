@@ -1,0 +1,123 @@
+# .github/workflows/upstream-sync.yml
+#
+# Fork only. Once a week, merges Vigil-SOC/vigil main into a branch named
+# `upstream-sync` and opens (or refreshes) one PR into main, so the fork never
+# drifts far from upstream. Merge that PR with a merge commit, not a squash:
+# a squash drops upstream's history, and the next sync would conflict again.
+#
+# A merge that conflicts is not pushed. The run fails and lists the conflicting
+# files, for a person to merge by hand; GitHub emails a failed scheduled run to
+# whoever last changed its schedule.
+#
+# Runs as the organisation's GitHub App, whose client ID and private key are the
+# secrets IPH_APP_CLIENT and IPH_APP_SECRET. The app must be installed on this
+# repository with Contents, Pull requests and Workflows read and write.
+# GITHUB_TOKEN can't do it: it may not push upstream's workflow-file changes, a
+# PR it opens starts no required checks, and this repository doesn't let
+# Actions open PRs.
+#
+# The job never runs in the upstream repository itself.
+
+name: Upstream sync
+
+on:
+  schedule:
+    - cron: "0 20 * * 0" # Sundays 20:00 UTC (Monday morning in Australia)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_URL: https://github.com/Vigil-SOC/vigil.git
+  UPSTREAM_BRANCH: main
+  SYNC_BRANCH: upstream-sync
+
+jobs:
+  sync:
+    if: github.repository != 'Vigil-SOC/vigil'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Require the app secrets
+        env:
+          APP_CLIENT: ${{ secrets.IPH_APP_CLIENT }}
+          APP_KEY: ${{ secrets.IPH_APP_SECRET }}
+        run: |
+          if [ -z "$APP_CLIENT" ] || [ -z "$APP_KEY" ]; then
+            echo "::error::Secrets IPH_APP_CLIENT and IPH_APP_SECRET are not available to this repository. See the comment at the top of .github/workflows/upstream-sync.yml."
+            exit 1
+          fi
+
+      - name: Get an app token for this repository
+        id: app-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.IPH_APP_CLIENT }}
+          private-key: ${{ secrets.IPH_APP_SECRET }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+
+      - name: Check out main
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Merge upstream and open or refresh the PR
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          # gh would otherwise pick the `upstream` remote added below and act on Vigil-SOC/vigil.
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream "$UPSTREAM_URL"
+          git fetch --no-tags upstream "$UPSTREAM_BRANCH"
+          upstream_sha=$(git rev-parse "upstream/$UPSTREAM_BRANCH")
+
+          behind=$(git rev-list --count "HEAD..upstream/$UPSTREAM_BRANCH")
+          if [ "$behind" -eq 0 ]; then
+            echo "main already contains upstream ${upstream_sha:0:9}; nothing to do."
+            exit 0
+          fi
+          echo "main is $behind commit(s) behind upstream ${upstream_sha:0:9}."
+
+          git checkout -B "$SYNC_BRANCH" origin/main
+          if git merge --no-ff --no-edit \
+               -m "chore: merge upstream ${UPSTREAM_BRANCH} (${upstream_sha:0:9}) into the fork" \
+               "upstream/$UPSTREAM_BRANCH"; then
+            git push --force origin "$SYNC_BRANCH"
+
+            body="Merges ${behind} upstream commit(s), up to Vigil-SOC/vigil@${upstream_sha}, into main. Opened by the weekly upstream-sync workflow.
+
+          **Merge with a merge commit, not a squash.** A squash drops upstream's history, and the next sync would conflict again."
+            pr=$(gh pr list --head "$SYNC_BRANCH" --base main --state open --json number --jq '.[0].number // empty')
+            if [ -n "$pr" ]; then
+              gh pr edit "$pr" --body "$body"
+              echo "Refreshed PR #$pr."
+            else
+              gh pr create --base main --head "$SYNC_BRANCH" \
+                --title "chore: merge upstream main into the fork" --body "$body"
+            fi
+          else
+            conflicts=$(git diff --name-only --diff-filter=U)
+            git merge --abort
+            echo "::error::Upstream ${upstream_sha:0:9} does not merge cleanly into main. Merge it by hand on a branch, resolve the conflicts, and open a PR (merge commit, not a squash). Conflicting files:"
+            echo "$conflicts"
+            {
+              echo "### Upstream sync needs a manual merge"
+              echo
+              echo "Vigil-SOC/vigil@${upstream_sha} (${behind} commit(s)) conflicts with main in:"
+              echo
+              echo "$conflicts" | sed 's/^/- `/; s/$/`/'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
