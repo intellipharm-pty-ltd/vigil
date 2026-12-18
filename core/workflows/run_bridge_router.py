@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
@@ -119,6 +120,27 @@ class TerminalUpdate(BaseModel):
     # result answers (#5780). Loose like the rest; read by the step score, not stored.
     guide_questions: Optional[Any] = None
     guide_answered: Optional[Any] = None
+    # How a call was held and who stopped the run (#6503). Loose like the rest: a
+    # wrong type is left out of the row's ending, never grounds to refuse the terminal.
+    asked: Optional[Any] = None
+    held_because: Optional[Any] = None
+    stopped_by: Optional[Any] = None
+
+    # The keys the terminal said, as text, for the row's ending; None if none. The
+    # disposition is the terminal's own word, never the asked one.
+    def ending(self) -> Optional[Dict[str, str]]:
+        said = {
+            "disposition": self.disposition,
+            "asked": self.asked,
+            "held_because": self.held_because,
+            "stopped_by": self.stopped_by,
+        }
+        kept = {
+            key: value.strip()[:1_000]
+            for key, value in said.items()
+            if isinstance(value, str) and value.strip()
+        }
+        return kept or None
 
     def standing(self) -> Dict[str, Any]:
         """The three facts, the blind-spot count, the unserved tools and the guide counts; None where unsaid."""
@@ -434,6 +456,7 @@ def _deliver(
         outcome=update.outcome,
         reason=update.reason or None,
         stop_cause=update.stop_cause,
+        ending=update.ending(),
         finished_at=_parse_finished_at(update.finished_at),
         facts=update.facts(),
     )
@@ -1175,47 +1198,86 @@ def _record_proposals(case_id: str, run_id: str, action_ids: List[str]) -> None:
 
 
 TITLE_MAX = 200
+TITLE_REFUSED = "agent_run_retitled_refused"
+# Scripts written without spaces between words: whitespace can't count their words.
+UNSPACED = ("CJK UNIFIED", "CJK COMPATIBILITY IDEOGRAPH", "HIRAGANA", "KATAKANA")
+UNSPACED += ("THAI", "LAO", "KHMER", "MYANMAR")
+
+
+# Two words, or two characters of an unspaced script, so a filler like "OK" names
+# nothing and a real title in any language still does.
+def _names_something(title: str) -> bool:
+    if len(title.split()) >= 2:
+        return True
+    return sum(unicodedata.name(c, "").startswith(UNSPACED) for c in title) >= 2
 
 
 # The case is titled once, from its first alert, so after the run it still reads
-# like that alert. A title a person has edited is never replaced, and a closed
-# case keeps the title it was closed under.
-def _retitle_case(case_id: str, run_id: str, title: Optional[str]) -> None:
+# like that alert. A run's title, at its end or partway through, passes this one
+# rule: a title a person has edited is never replaced, a closed case keeps the title
+# it was closed under, and a title too short to describe anything is refused, with
+# an entry on the case once per run. Returns why the title was not applied, None
+# when it was or there was nothing to apply.
+def _retitle_case(case_id: str, run_id: str, title: Optional[str]) -> Optional[str]:
     from core.cases.agent_closure import service_session
     from core.storage.database_data_service import DatabaseDataService
     from core.storage.models import Case
 
     new = " ".join((title or "").split())[:TITLE_MAX]
     if not new:
-        return
+        return "the title was blank"
     try:
         # The case row stays locked from the read to the write, so a person's
         # edit made meanwhile is waited for and then seen, never overwritten.
         with service_session() as session:
             case = session.get(Case, case_id, with_for_update=True)
             if case is None or str(case.status or "").lower() == "closed":
-                return
-            old = str(case.title or "")
-            if new == old:
-                return
+                return "the case is closed"
             activities = list(case.activities or [])
             if any(a.get("activity_type") == TITLE_EDITED for a in activities):
-                return
-            # The title and its activity in one write, so the write is not taken
-            # for a person's edit.
-            activities.append(
-                {
-                    "timestamp": utcnow().isoformat() + "Z",
+                return "a person has edited the title"
+            old = str(case.title or "")
+            if new == old:
+                return None
+            if _names_something(new):
+                # The title and its activity in one write, so the write is not
+                # taken for a person's edit.
+                entry = {
                     "activity_type": "agent_run_retitled",
                     "description": f"Retitled by the investigation: {old} \u2192 {new}",
                     "details": {"run_id": run_id, "from": old, "to": new},
+                }
+                changes: Dict[str, Any] = {"title": new}
+                refusal = None
+            else:
+                refusal = (
+                    "the title is too short to describe the case: use at least two "
+                    "words, or two characters in a script written without spaces"
+                )
+                if any(
+                    a.get("activity_type") == TITLE_REFUSED
+                    and (a.get("details") or {}).get("run_id") == run_id
+                    for a in activities
+                ):
+                    return refusal
+                entry = {
+                    "activity_type": TITLE_REFUSED,
+                    "description": f"The run offered the title {new!r} and it was not applied: {refusal}",
+                    "details": {"run_id": run_id, "title": new, "reason": refusal},
+                }
+                changes = {}
+            activities.append(
+                {
+                    "timestamp": utcnow().isoformat() + "Z",
+                    **entry,
                     **activity_actor(session=session),
                 }
             )
             if not DatabaseDataService().update_case(
-                case_id, session=session, title=new, activities=activities
+                case_id, session=session, activities=activities, **changes
             ):
                 logger.error("could not retitle case %s", case_id)
+            return refusal
     except Exception:
         logger.exception("could not apply the title of %s to case %s", run_id, case_id)
         raise
@@ -1461,6 +1523,9 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
         details["action_ids"] = _required_actions(_run_activities(case_id, run_id))
         closed_text = RESPONSE_CLOSED if details["action_ids"] else IN_FORCE_CLOSED
     try:
+        # Before the close: once closed, a redo returns at _already_closed and a
+        # score that failed after it would never be retried. Stored once, so a redo is safe.
+        _store_step_score(run_id, step_score, {"check": "closed", "bar": passed})
         if _close_by_run(
             case_id,
             run_id,
@@ -1470,7 +1535,6 @@ def _close_dismissed(case_id: str, run_id: str, update: TerminalUpdate) -> None:
             closed_text,
             details,
         ):
-            _store_step_score(run_id, step_score, {"check": "closed", "bar": passed})
             # A re-sent terminal finds the first one's held score: moved, not kept.
             WorkflowRunService().close_held_score(run_id, passed)
     except Exception:
@@ -1794,12 +1858,11 @@ def _noting_cases(action: Any) -> List[str]:
 def _store_step_score(
     run_id: str, step_score: Optional[Dict[str, Any]], check: Dict[str, Any]
 ) -> None:
-    try:
-        WorkflowRunService().set_step_score(
-            run_id, {**(step_score or {"value": None, "unscored": True}), **check}
-        )
-    except Exception:  # noqa: BLE001 — the close stands either way
-        logger.exception("could not store the step score of %s", run_id)
+    # Raises: the close step then fails and the delivery is redone, rather than a
+    # dismissal that has no score.
+    WorkflowRunService().set_step_score(
+        run_id, {**(step_score or {"value": None, "unscored": True}), **check}
+    )
 
 
 # The Vigil case a handoff opens (see handoff_cases), so the run page can name it too.

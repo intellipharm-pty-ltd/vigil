@@ -75,7 +75,7 @@ MANIFEST: Dict[str, Dict[str, Any]] = {
 
 Args = Dict[str, Any]
 
-# The run-start fact read (#4742): a backend tool in no catalogue, see _entity_facts.
+# The entity fact read: the run-start read (#4742) and the lookup (#6473), see _entity_facts.
 FACTS_TOOL = "read_entity_facts"
 # The site proposal's save (#5229): core/site_proposal.py; not on /mcp.
 SITE_PROPOSAL_TOOL = "save_site_proposal"
@@ -123,7 +123,7 @@ TOOL_PERMISSIONS: Dict[str, str] = {
     "lookup_indicators": "findings.read",
     "propose_feed_hunts": "findings.read",
     RECALL_TOOL: "automation.read",
-    FACTS_TOOL: "automation.read",
+    FACTS_TOOL: "findings.read",
     "check_hunt_coverage": "automation.read",
     "list_learning_episodes": "automation.read",
     "export_learning_episodes": "automation.read",
@@ -409,13 +409,15 @@ def search_findings(**args: Any) -> Args:
     if counts is None:
         raise MCPFailure("unavailable", "Findings summary unavailable")
     total = counts.pop("total")
-    findings = data.get_findings(
-        limit=limit,
-        offset=offset,
-        sort_by=args.get("sort_by", "anomaly_score"),
-        sort_order=args.get("sort_order", "desc"),
-        **filters,
-    )
+    findings = []
+    if total != 0 or offset < 0:
+        findings = data.get_findings(
+            limit=limit,
+            offset=offset,
+            sort_by=args.get("sort_by", "anomaly_score"),
+            sort_order=args.get("sort_order", "desc"),
+            **filters,
+        )
     return {
         "query": filters["search_query"],
         "total": total,
@@ -683,6 +685,8 @@ def list_cases(
     except (TypeError, ValueError):
         limit = 50
     offset = max(int(offset or 0), 0)
+    # The agent schema admits "" for these; a blank means the filter is unset.
+    status, priority, severity = status or None, priority or None, severity or None
     # Cases have no severity column: severity names a priority, so both
     # filters, and the cap, run in SQL. Two different priorities match nothing.
     if severity and priority and severity != priority:
@@ -979,7 +983,19 @@ def update_case(
         return refusal
 
     updates: Args = {}
-    if title:
+    claims = current_claims()
+    # A run's own agent (no principal behind the call) renames through the run's
+    # retitle rule, after the rest is written.
+    run_title = (
+        title
+        if title
+        and not current_caller()
+        and claims
+        and claims.run_id
+        and data.is_using_database()
+        else None
+    )
+    if title and not run_title:
         updates["title"] = title
         # Marked only when a principal stands behind the call (chat, /mcp): a run's
         # own agent renaming the case must not hold off the run's retitle.
@@ -1033,7 +1049,7 @@ def update_case(
     # The write and a close share one session, so a refused close leaves the
     # case as it was. A write with no close owns its own session.
     with service_session() if change else nullcontext() as session:
-        if not data.update_case(case_id, session=session, **updates):
+        if updates and not data.update_case(case_id, session=session, **updates):
             return {"error": "Failed to update case"}
         if change:
             record_status_change(
@@ -1044,7 +1060,22 @@ def update_case(
                 by_model=change is StatusChange.CLOSE,
                 take_ownership=assignee is None,
             )
-    return {"success": True, "case_id": case_id}
+    result: Args = {"success": True, "case_id": case_id}
+    if run_title:
+        from core.workflows.run_bridge_router import _retitle_case
+
+        try:
+            # After the close commits, so a case this call closed keeps its title.
+            why = _retitle_case(case_id, claims.run_id, run_title)
+        except Exception:  # noqa: BLE001 — the rest of the call is written
+            why = "the title could not be written"
+        result["title_applied"] = why is None
+        result["title_note"] = (
+            "the case was renamed"
+            if why is None
+            else f"the title was not applied: {why}"
+        )
+    return result
 
 
 # Restricting a case and removing readers (#4358). Both narrow, so any caller
@@ -1541,24 +1572,61 @@ def _recall(args: Args) -> Any:
     return recall_entity(args)
 
 
-# The run-start fact read on a run's trigger Entity Keys (#4742). The harness
-# calls it the way it calls Recall; it is in no catalogue, so no agent is offered
-# it. One mapping, for the same reason as _recall.
+# The entity fact read. The harness's run-start read (#4742) sends entity_keys
+# and gets the journaled read, unchanged; the lookup (#6473) offered to chat,
+# /mcp and agents sends entities and an optional at. Either way the case is the
+# calling run's own, never one an agent names. One mapping, as _recall.
 async def _entity_facts(args: Args) -> Any:
     from core.integrations import entity_facts
+    from core.memory.recall import _run_case
 
-    keys = args.get("entity_keys")
+    lookup = "entities" in args
+    keys = args.get("entities") if lookup else args.get("entity_keys")
+    if isinstance(keys, str) and lookup:
+        keys = [keys]
     if not isinstance(keys, list):
-        raise MCPFailure("invalid_args", "entity_keys must be a list of Entity Keys")
-    case_id = args.get("case_id") or None
-    # declared_only (#5211): the applied site revision's rows alone; no source asked.
+        raise MCPFailure("invalid_args", "entities must be a list of Entity Keys")
+    own = await asyncio.to_thread(_run_case, current_claims())
+    asked = str(args.get("case_id") or "").strip() or None
+    if asked and asked != own:
+        raise MCPFailure(
+            "denied",
+            f"case_id {asked} is not this run's own case; the case is the run's"
+            + (f" ({own})" if own else ", and this call has none"),
+        )
+    at = None
+    if lookup and args.get("at") not in (None, ""):
+        try:
+            at = entity_facts.parse_at(args["at"])
+        except ValueError:
+            raise MCPFailure("invalid_args", "at must be an ISO 8601 time") from None
+    if lookup and await asyncio.to_thread(_investigating, current_claims()):
+        # An investigation holds the address at a time only (#6475); the run-start
+        # read above (entity_keys) is unchanged.
+        refused = [str(k) for k in keys if not str(k).startswith("ip:")]
+        if at is None or refused:
+            why = f"refused: {', '.join(refused)}" if refused else "no `at` given"
+            raise MCPFailure(
+                "invalid_args", f"{entity_facts.INVESTIGATE_SCOPE} ({why})"
+            )
     try:
+        if lookup:
+            return await entity_facts.lookup([str(k) for k in keys], at, own)
+        # declared_only (#5211): the applied site revision's rows alone; no source asked.
         held = await entity_facts.read_keys(
-            [str(k) for k in keys], case_id, args.get("declared_only") is True
+            [str(k) for k in keys], own, args.get("declared_only") is True
         )
     except entity_facts.CaseUnreadable as exc:
         raise MCPFailure("denied", str(exc)) from None
     return held.journaled()
+
+
+# Whether the calling run is an investigation, by the kind it was opened as.
+def _investigating(claims: Any) -> bool:
+    from core.workflows.run_resume import run_kind_of
+
+    run_id = getattr(claims, "run_id", None)
+    return bool(run_id) and run_kind_of(run_id) == "investigate"
 
 
 # Report in, one of three answers out (#903). Reads only; never starts a hunt.
@@ -1657,7 +1725,7 @@ async def reject_action(*, action_id: str, reason: str) -> Args:
             return {"error": f"Action {action_id} was not raised by this run"}
     try:
         decided = await decide_reject(
-            _approvals(), action_id, reason, actor(), acting_principal()
+            _approvals(), action_id, reason, actor(), acting_principal(), via="chat"
         )
     except ActionNotFound:
         raise missing("approval action", action_id) from None

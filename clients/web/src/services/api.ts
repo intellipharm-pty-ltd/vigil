@@ -177,9 +177,16 @@ export const approvalsApi = {
       ? api.get<{ count: number; items: NeedsYouItem[] }>('/approvals/needs-you', { params: { case_id: caseId } })
       : coalesce('needs-you', () => api.get<{ count: number; items: NeedsYouItem[] }>('/approvals/needs-you')),
 
-  /** An isolation or account disable names the resolved candidate it acts on when there are several. */
-  approve: (actionId: string, candidate?: string) =>
-    afterWrite('needs-you', api.post(`/approvals/${actionId}/approve`, candidate ? { candidate } : {})),
+  /** An isolation or account disable names the resolved candidate it acts on when there are several.
+   *  `recordOnly` records an acceptance Vigil will not carry out, and is sent only then. */
+  approve: (actionId: string, candidate?: string, recordOnly?: boolean) =>
+    afterWrite(
+      'needs-you',
+      api.post(`/approvals/${actionId}/approve`, {
+        ...(candidate ? { candidate } : {}),
+        ...(recordOnly ? { record_only: true } : {}),
+      }),
+    ),
 
   /** Release an executed isolation or enable a disabled account (#5060): runs at once, as you.
    *  The reason goes into an analyst note the next run reads (#5273). */
@@ -479,6 +486,10 @@ export const casesApi = {
   // take_ownership defaults to true on the server; only the edit dialog sends it.
   closeCase: (id: string, data: Omit<Schema<'ClosureInfo'>, 'take_ownership'> & { take_ownership?: boolean }) =>
     api.post<Schema<'CaseCloseResponse'>>(`/cases/${id}/close`, data),
+
+  /** The disposition block a close now would append. Read-only; not a reason. */
+  closureDispositions: (id: string) =>
+    api.get<Schema<'ClosureDispositionsResponse'>>(`/cases/${encodeURIComponent(id)}/closure-dispositions`),
 
   getEscalations: (id: string) =>
     api.get<Schema<'CaseEscalationsResponse'>>(`/cases/${id}/escalations`),
@@ -1546,7 +1557,53 @@ export interface CoverageCell {
   siems: Partial<Record<CoverageSiemName, CoverageSiem>>
 }
 
-export type LayerState = 'validated' | 'partial' | 'present' | 'no_detection' | 'not_checked'
+/** prevented reads on the combined cell only (#6451): a tied block and a reported failure, never validated. */
+export type LayerState = 'validated' | 'partial' | 'present' | 'no_detection' | 'not_checked' | 'prevented'
+/** Caught, prevented and checked steps behind a prevented or partial combined cell, or a path's technique. */
+export interface BlockCounts { caught: number; prevented: number; checked: number }
+/** A block a cited alert recorded (#6451), tied to the step: the tool's word, what it blocked, where and when. */
+export interface LayerBlock {
+  source: string | null
+  word: string | null
+  kind: string | null
+  program: string | null
+  device: string | null
+  at: string | null
+  finding_id?: string
+  /** Said while the source's reading is untried against a real tenant. */
+  unverified?: string
+  /** The alert's techniques, when it names several. */
+  record_techniques?: string[]
+  /** On a block read from Defender's event data, not an alert (#6452): the program was not matched to the test. */
+  matched?: string
+}
+/** A block on the step's alerts that did not tie to it: its note, and why. */
+export interface LayerBlockBeside extends LayerBlock { note: string; why: string }
+/** A step's block lines, as the coverage read lists them. */
+export interface LayerBlocks {
+  blocked?: LayerBlock[]
+  blocks_beside?: LayerBlockBeside[]
+  target_alerts?: string[]
+  /** The event-data blocks a WMI step's unknown line rests on (#6452), and what "blocked earlier in this hour" means. */
+  blocks_earlier?: LayerBlock[]
+  blocks_earlier_means?: string
+  /** Every T1047 step of a compose run: whether its Defender blocks without an alert were read. */
+  blocks_read?: BlocksRead
+}
+/** A WMI step's event-data read status, as defender_blocks writes it; every string is the server's. */
+export interface BlocksRead {
+  state: 'read' | 'not_yet_read' | 'not_read'
+  why?: string
+  /** When the pass read it, or failed to. */
+  at?: string
+  /** On a read: the sides whose answer reached the row cap. */
+  in_part?: string[]
+  /** On a not_read: the sides that were read. */
+  read_on?: string[]
+  /** A later pass's failure beside an earlier good read. */
+  retry?: { why: string; at: string }
+  unverified: string
+}
 export type LayerMark = 'tested_missed' | 'shadow' | 'not_observable' | 'tactic_level'
 
 /** A compose emulation run in a cell's evidence; run_id is null when it ran on a Case the reader can't read. */
@@ -1579,6 +1636,8 @@ export interface LayerRule {
 export interface LayerCell {
   state: LayerState
   marks?: LayerMark[]
+  /** On a combined cell resting on a prevented step. */
+  counts?: BlockCounts
   reason?: string
   evidence?: {
     rules?: LayerRule[]
@@ -1625,7 +1684,8 @@ export interface LayerRunId {
 export interface LayerUnknown extends Partial<LayerRunId> {
   engagement_id?: string
   steps: number
-  reasons?: { technique: string; host: string | null; reason: string }[]
+  /** combined: prevented checks the step on the combined cell; combined_only: still scored on its layers. */
+  reasons?: ({ technique: string; host: string | null; reason: string; combined?: 'prevented'; means?: string; combined_only?: boolean } & LayerBlocks)[]
   in_progress?: boolean
 }
 
@@ -1649,7 +1709,7 @@ export interface LayerSetAside extends Partial<LayerRunId> {
 }
 
 /** One step on a run's path: a scored step carries the checked layers crediting it, an unknown one its reason. */
-export interface LayerPathStep {
+export interface LayerPathStep extends LayerBlocks {
   /** null on an engagement step with no technique: it counts toward depth, cited, never credited. */
   technique: string | null
   cited?: string[]
@@ -1658,6 +1718,7 @@ export interface LayerPathStep {
   started_at: string | null
   layers?: string[]
   unknown?: string
+  prevented?: boolean
 }
 
 /** emulation.paths (#5395): a run's steps in order of start, how far they ran before a layer credited one, and how long that took. */
@@ -1684,7 +1745,7 @@ export interface LayerPath extends Partial<LayerRunId> {
   not_checked?: Record<string, string>
 }
 
-export type LayerMoveKind = 'improved' | 'regressed' | 'newly_scored' | 'no_longer_scored'
+export type LayerMoveKind = 'improved' | 'regressed' | 'newly_scored' | 'no_longer_scored' | 'changed'
 
 /** A kept Day 1 record with a by-layer body. */
 export interface LayerRecord {
@@ -1696,7 +1757,8 @@ export interface LayerRecord {
 export interface LayerComparison {
   newer: { live: true } | LayerRecord
   older: LayerRecord
-  counts: Record<LayerMoveKind | 'unchanged' | 'not_compared', number>
+  /** changed is absent on a comparison read before #6451. */
+  counts: Record<Exclude<LayerMoveKind, 'changed'> | 'unchanged' | 'not_compared', number> & { changed?: number }
   moves: { technique: string; name: string | null; layer: string; kind: LayerMoveKind; before: LayerState | null; after: LayerState | null }[]
 }
 
@@ -1719,7 +1781,7 @@ export interface CoverageByLayer {
   layers?: CoverageLayer[]
   unlabelled?: string[]
   unresolved_findings?: number
-  emulation?: { runs: number; error?: string; note?: string; set_aside?: LayerSetAside[]; paths?: LayerPath[] }
+  emulation?: { runs: number; error?: string; note?: string; blocks_not_read?: string; set_aside?: LayerSetAside[]; paths?: LayerPath[] }
   techniques?: LayerTechnique[]
   tactics?: string[]
   measures?: {
@@ -1746,8 +1808,8 @@ export interface CoverageByLayer {
 }
 
 /** One step's result on a crown jewel's path, with its evidence; a restricted run is counted, not named. */
-export type PathResult = 'caught' | 'partly_caught' | 'alert_seen_technique_not_matched' | 'seen_at_tactic_level' | 'missed' | 'not_checked'
-export interface PathStep {
+export type PathResult = 'caught' | 'partly_caught' | 'prevented' | 'alert_seen_technique_not_matched' | 'seen_at_tactic_level' | 'missed' | 'not_checked'
+export interface PathStep extends Omit<LayerBlocks, 'target_alerts'> {
   technique: string
   source: string | null
   target: string | null
@@ -1764,12 +1826,16 @@ export interface PathStep {
   layers?: string[]
   tactic_level_layers?: string[]
   reason?: string
+  /** What prevented means, on a prevented step. */
+  means?: string
   fix?: string[]
   alerts: { finding_id: string; data_source: string; seen_on: 'source' | 'target'; credit?: string }[]
 }
 export interface PathTechnique {
   technique: string
   state: PathResult
+  /** On prevented and partly_caught. */
+  counts?: BlockCounts
   unchecked: number
   reason?: string
   steps?: PathStep[]

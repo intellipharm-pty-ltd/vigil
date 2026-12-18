@@ -175,6 +175,52 @@ def _quoted(value: str) -> str:
     return str(value).replace("\\", "\\\\").replace('"', '\\"')
 
 
+# SPL parsing shared by the Sees inventory and splunk_execute's scope note.
+def split_spl(text: str, sep: str) -> List[str]:
+    """``text`` split on ``sep`` outside quotes, brackets and parentheses."""
+    parts, depth, quote, start, i = [], 0, False, 0, 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote:
+            i += 2
+            continue
+        if c == '"':
+            quote = not quote
+        elif not quote and c in "[(":
+            depth += 1
+        elif not quote and c in "])":
+            depth = max(depth - 1, 0)
+        elif not quote and depth == 0 and c == sep:
+            parts.append(text[start:i])
+            start = i + 1
+        i += 1
+    parts.append(text[start:])
+    return parts
+
+
+_TERM = re.compile(
+    r'(?<![\w.])(NOT\s+)?(index|sourcetype)\s*(!=|=)\s*("(?:[^"\\]|\\.)*"|[^\s()\[\]]+)',
+    re.I,
+)
+_TERM_IN = re.compile(r"(?<![\w.])(NOT\s+)?(index|sourcetype)\s+IN\s*\(([^)]*)\)", re.I)
+_NOT_GROUP = re.compile(r"\bNOT\s*\([^()]*\)", re.I)
+
+
+def spl_terms(clause: str) -> Dict[str, List[str]]:
+    """The index and sourcetype values a clause includes (exclusions dropped)."""
+    clause = _NOT_GROUP.sub(" ", clause)
+    out: Dict[str, List[str]] = {"index": [], "sourcetype": []}
+    for neg, name, op, value in _TERM.findall(clause):
+        if not neg and op == "=":
+            out[name.lower()].append(value.strip('"'))
+    for neg, name, values in _TERM_IN.findall(clause):
+        if not neg:
+            out[name.lower()].extend(
+                v.strip().strip('"') for v in values.split(",") if v.strip()
+            )
+    return {k: sorted(set(v)) for k, v in out.items()}
+
+
 class SplunkSearchError(Exception):
     """A search failed; the message is Splunk's reason where it gave one.
 
@@ -382,6 +428,7 @@ class SplunkService:
         latest_time: str = "now",
         max_count: int = 1000,
         all_fields: bool = False,
+        deadline_s: float = SEARCH_DEADLINE_S,
     ) -> SearchResult:
         """
         Execute a search query in Splunk.
@@ -398,6 +445,8 @@ class SplunkService:
             max_count: Maximum number of results to return
             all_fields: Run in verbose mode so rows carry every field Splunk
                 extracts from the event, not just those the SPL names.
+            deadline_s: Wall-clock ceiling for the job, for best-effort reads
+                that must give up sooner than an agent's search.
 
         Returns:
             SearchResult with the rows, Splunk's event count and its warnings.
@@ -414,7 +463,13 @@ class SplunkService:
         session = self.session
         try:
             return self._run_search(
-                session, query, earliest_time, latest_time, max_count, all_fields
+                session,
+                query,
+                earliest_time,
+                latest_time,
+                max_count,
+                all_fields,
+                deadline_s,
             )
         except SplunkSearchError as e:
             logger.error("Splunk search failed: %s", e)
@@ -435,6 +490,7 @@ class SplunkService:
         latest_time: str,
         max_count: int,
         all_fields: bool = False,
+        deadline_s: float = SEARCH_DEADLINE_S,
     ) -> SearchResult:
         if not self.session_key and not self.authenticate():
             raise SplunkSearchError(
@@ -466,7 +522,7 @@ class SplunkService:
         logger.info(f"Created search job: {sid}")
 
         job_url = f"{search_url}/{sid}"
-        deadline = time.monotonic() + SEARCH_DEADLINE_S
+        deadline = time.monotonic() + deadline_s
         while time.monotonic() < deadline:
             status_response = self._request(
                 "GET", job_url, params={"output_mode": "json"}
@@ -516,9 +572,7 @@ class SplunkService:
         # Try to cancel the job. Status is ignored, same as a successful
         # search's cleanup.
         session.delete(job_url)
-        raise SplunkSearchTimeout(
-            f"Splunk search timed out after {SEARCH_DEADLINE_S:.0f}s"
-        )
+        raise SplunkSearchTimeout(f"Splunk search timed out after {deadline_s:.0f}s")
 
     @staticmethod
     def _earliest_from_hours(hours: int) -> str:

@@ -49,9 +49,14 @@ SLA_PAUSE = "case.sla.pause"
 SLA_RESUME = "case.sla.resume"
 APPROVE = "approval.approve"
 REJECT = "approval.reject"
+# A person recorded a step Vigil cannot carry out as accepted (#6481).
+ACCEPT = "approval.accept"
 RELEASE = "approval.release"
 # A close answered an ask nobody had (#5107).
 SETTLE = "approval.settle"
+# An ask nobody answered ended without a decision: expiry, a merge, a reopen that
+# leaves it so (#6482).
+NOT_TAKEN = "approval.not_taken"
 # The case row and its journal (#3403)
 CREATE = "case.create"
 STATUS = "case.status"
@@ -339,8 +344,11 @@ def append_approval(
     case_id: Optional[str] = None,
     action_type: Optional[str] = None,
     kind: Optional[str] = None,
+    via: Optional[str] = None,
 ) -> None:
-    """Append an approve, reject, release, or settle in the caller's transaction.
+    """Append an approve, accept, reject, release, or settle in the caller's transaction.
+
+    ``via`` names the channel a decision came through, when not the console.
 
     ``principal_id`` is the one the caller already resolved; ``approved_by``
     and ``approved_by_principal_id`` are not changed. No legacy row:
@@ -357,6 +365,7 @@ def append_approval(
             action_id=action_id,
             action_type=action_type,
             kind=kind,
+            via=via,
         ),
         **_beside(username or None, operator_text),
     )

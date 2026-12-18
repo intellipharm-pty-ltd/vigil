@@ -1646,7 +1646,8 @@ def list_approval_actions(
 ) -> str:
     """List approval actions.
 
-    ``status`` is one of pending, approved, rejected, executed, failed.
+    ``status`` is one of pending, approved, rejected, executed, failed, accepted (a
+    recorded acceptance: nothing ran), not_taken. Each row's ``disposition`` reads them.
     ``confidence`` is the step score's value and ``step_score`` the score an
     investigation filed with its containment (band, lowest factor, what would
     raise it, factors); both are null on a row without one.
@@ -2280,6 +2281,27 @@ def get_entity_facts(limit: Annotated[int, Field(ge=1, le=500)] = 100) -> str:
         return jdump({"error": "Could not read the entity facts"})
 
 
+@tool("Entity facts lookup", reads=True)
+@requires("findings.read")
+async def read_entity_facts(entities: list[str], at: Optional[str] = None) -> str:
+    """What is known about entities given as Entity Keys (``type:value``): what
+    the declared site says (zone, crown jewel, owner), then facts from connected
+    sources with their source and age, then what is not known and why. Facts are
+    current. With ``at`` (ISO 8601), each internal ``ip:`` key also gets the hosts
+    connected sources saw holding it near that time, with each source's window
+    and what it searched; two or more hosts means shared or reassigned. External
+    addresses are not known; loopback and link-local are refused. Not known is
+    not "nothing to worry about", and nothing here changes a verdict. Read only;
+    the address part is never stored."""
+    try:
+        out = await tool_registry._entity_facts(
+            {"entities": entities, **({"at": at} if at else {})}
+        )
+    except MCPFailure as e:
+        return jdump({"error": e.detail or e.kind})
+    return jdump(out)
+
+
 @tool("Audit trail", reads=True)
 @requires("audit.read")
 def list_audit_entries(
@@ -2518,7 +2540,10 @@ async def get_detection_coverage(
     missed or not_checked with the reason, each step's source and target host,
     time, run and the alerts seen on either, and the blocks those alerts
     recorded (blocked, tied; blocks_beside, not tied; from Defender, not yet
-    run against a real tenant); a summary in counts; test_next
+    run against a real tenant), and on a T1047 step Defender's PsExec/WMI
+    rule's blocks without an alert (blocks_read: read and when, or why not;
+    unknown "the earlier blocks on this host could not be read" or "blocked
+    earlier in this hour", with blocks_earlier); a summary in counts; test_next
     (not checked, missed, partly caught, each with a listed source and target,
     needs_person when the crown-jewel hold would refuse it); cannot_test (what
     must change first); could_not_read. An unknown name lists the declared ones.
