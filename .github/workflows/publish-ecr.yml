@@ -56,13 +56,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  # One publish at a time. The tag and the manual input spell the same version differently
-  # (v1.4.0, 1.4.0), so a per-version key would let the two race for one immutable tag.
-  # Publishes are rare; a queued run waits, and only one run can wait.
-  group: publish-ecr
-  cancel-in-progress: false
-
 jobs:
   publish:
     name: Build, push and sign (linux/arm64)
@@ -74,6 +67,13 @@ jobs:
       && vars.ECR_PUBLISH_REGISTRY != ''
       && vars.ECR_PUBLISH_REPOSITORY != ''
       && vars.ECR_PUBLISH_COSIGN_KEY != ''
+    # One publish at a time. The tag and the manual input spell the same version differently
+    # (v1.4.0, 1.4.0), so a per-version key would let the two race for one immutable tag.
+    # Publishes are rare; a queued run waits. The group is on the job, so a run whose job is
+    # skipped (variables unset, wrong ref) never takes part in it.
+    concurrency:
+      group: publish-ecr
+      cancel-in-progress: false
     runs-on: ${{ vars.ECR_PUBLISH_RUNNER || 'ubuntu-24.04-arm' }}
     timeout-minutes: 90
     permissions:
