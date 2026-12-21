@@ -312,3 +312,22 @@ def test_sigv4_check_explains_static_env_keys(monkeypatch):
     ok, msg = asyncio.run(credential_check._opensearch())
     assert ok is False
     assert "static keys" in msg and "OpenSearch tool" in msg
+
+
+def test_sigv4_retries_discovery_after_finding_no_credentials(monkeypatch):
+    """A first lookup that finds nothing (a credential-endpoint blip) is not cached for good."""
+    import botocore.session
+
+    later = _Creds()
+    later.access_key = "AKIDLATER"
+    found = iter([None, later])
+
+    class _Session:
+        def get_credentials(self):
+            return next(found)
+
+    monkeypatch.setattr(botocore.session, "get_session", lambda: _Session())
+    auth = SigV4Auth(region="ap-southeast-2")
+    with pytest.raises(ValueError, match="No AWS credentials"):
+        auth._frozen_credentials()
+    assert auth._frozen_credentials().access_key == "AKIDLATER"

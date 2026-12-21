@@ -114,7 +114,13 @@ class SigV4Auth(httpx.Auth):
         if creds is None:
             with self._lock:
                 files = aws_files_fingerprint()
-                if self._cached is None or self._cached[0] != files:
+                # Look again when nothing was found last time (a brief IMDS/ECS outage at start must
+                # not stick until an AWS file changes), or when the shared AWS files changed.
+                if (
+                    self._cached is None
+                    or self._cached[1] is None
+                    or self._cached[0] != files
+                ):
                     import botocore.session
 
                     self._cached = (
