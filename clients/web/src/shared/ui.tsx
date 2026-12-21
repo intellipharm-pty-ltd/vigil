@@ -193,6 +193,7 @@ interface DropOption {
 
 const MENU_GAP = 4 // between the trigger and its menu
 const EDGE = 8 // the least room a menu leaves at the window's edge
+const MENU_MAX_WIDTH = 560 // a field menu grows to fit its labels up to this width
 const MIN_BELOW = 160 // below this, a menu that doesn't fit opens above when there's more room
 
 export function FilterButton({
@@ -454,8 +455,11 @@ export function Select({
           left: geom?.left ?? anchor.left,
           top: geom ? (geom.top ?? 'auto') : anchor.bottom + MENU_GAP,
           bottom: geom?.bottom ?? 'auto',
-          // a field's menu matches its trigger; a toolbar menu sizes to its options (CSS)
-          ...(toolbar ? {} : { width: anchor.width, minWidth: anchor.width }),
+          // a field's menu is at least its trigger's width and grows to fit long option
+          // labels (model ids), up to the window; a toolbar menu sizes to its options (CSS)
+          ...(toolbar
+            ? {}
+            : { width: 'max-content', minWidth: anchor.width, maxWidth: `min(${MENU_MAX_WIDTH}px, calc(100vw - ${2 * EDGE}px))` }),
           maxHeight: geom?.maxHeight,
           // unmeasured, it is transparent rather than hidden, so the filter input can take autoFocus
           ...(geom ? {} : { opacity: 0, pointerEvents: 'none' as const }),
@@ -491,7 +495,8 @@ export function Select({
               role="option"
               tabIndex={-1}
               aria-selected={o.value === value}
-              title={o.title}
+              // a label cut short by the width cap stays readable on hover
+              title={o.title ?? (toolbar ? undefined : o.label)}
               className={`${o.value === value ? 'sel' : ''}${i === active ? ' active' : ''}${o.count === 0 ? ' zero' : ''}`}
               // keep focus on the trigger / filter input
               onMouseDown={(e) => e.preventDefault()}
