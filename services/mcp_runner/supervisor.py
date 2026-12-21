@@ -28,8 +28,8 @@ from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 
 from core.integrations.mcp.child_env import (
+    AWS_CREDENTIAL_SERVERS,
     KEY_FILE_DIR,
-    SECURITY_LAKE_SERVER,
     aws_pointer_env,
     key_file_name,
     take_key_files,
@@ -291,20 +291,20 @@ class Supervisor:
 
     def _credential_uids(self, name: str, entry: str, uid: int) -> List[int]:
         """The uids that may reach the AWS credential endpoint: the Security
-        Lake server's, its live instances', and ``name``'s when it is one."""
+        Lake and OpenSearch servers', its live instances', and ``name``'s when it is one.
+        """
         if not self.switch_uid:
             return [os.getuid()]
         uids = {
             c.uid
             for c in self.children.values()
             if c.name != name
-            and (c.of or c.name) == SECURITY_LAKE_SERVER
+            and (c.of or c.name) in AWS_CREDENTIAL_SERVERS
             and c.uid >= 0
             and not c.done.is_set()
         }
-        if SECURITY_LAKE_SERVER in self.uids:
-            uids.add(self.uids[SECURITY_LAKE_SERVER])
-        if entry == SECURITY_LAKE_SERVER:
+        uids.update(self.uids[s] for s in AWS_CREDENTIAL_SERVERS if s in self.uids)
+        if entry in AWS_CREDENTIAL_SERVERS:
             uids.add(uid)
         return sorted(uids)
 
@@ -420,7 +420,7 @@ class Supervisor:
         entry = child.of or child.name
         launch = self.catalog.launch(entry, child.env, str(home))
         command, args = launch.command, launch.args
-        if self.switch_uid and entry == SECURITY_LAKE_SERVER:
+        if self.switch_uid and entry in AWS_CREDENTIAL_SERVERS:
             # Only paths from this runner's own env: root must never read a
             # path the request env names (it may override a pointer, and then
             # the child reads that path as its own uid).

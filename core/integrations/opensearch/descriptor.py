@@ -15,6 +15,10 @@ OPENSEARCH = register_descriptor(
         mcp_server_names=("opensearch",),
         fields=(
             IntegrationField("opensearch_url"),
+            # "basic" (default) or "aws_sigv4": sign requests with the
+            # process's AWS credential chain; username/password are then unused.
+            IntegrationField("auth_type", default="basic"),
+            IntegrationField("aws_region"),
             IntegrationField("username"),
             IntegrationField("password", secret=True),
             IntegrationField("dashboards_url"),

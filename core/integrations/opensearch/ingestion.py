@@ -161,6 +161,8 @@ class OpenSearchIngestion(SIEMIngestionService):
         self._opensearch_service = OpenSearchService(
             opensearch_url=host,
             dashboards_url=self.config.get("dashboards_url"),
+            auth_type=self.config.get("auth_type"),
+            aws_region=self.config.get("aws_region"),
             username=self.config.get("username"),
             password=self.config.get("password"),
             verify_ssl=verify,
