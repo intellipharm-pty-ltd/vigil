@@ -3360,6 +3360,12 @@
       min-width: 100%;
    }
 
+   /* past the width cap, a long label ends in an ellipsis (its full text is the title) */
+   .field-menu.select-menu:not(.toolbar) [role="option"] {
+      overflow: hidden;
+      text-overflow: ellipsis;
+   }
+
    /* toolbar Select (ui.tsx Select `name`): "Name: value", 34px, sized to its text;
       set to anything but its first option, it takes .filter-chip.active's accent */
    .drop.field-drop.toolbar {
