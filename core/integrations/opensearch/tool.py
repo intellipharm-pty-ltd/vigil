@@ -57,6 +57,8 @@ def get_opensearch_service():
         _opensearch_service = OpenSearchService(
             opensearch_url=config["opensearch_url"],
             dashboards_url=config.get("dashboards_url"),
+            auth_type=config.get("auth_type"),
+            aws_region=config.get("aws_region"),
             username=config.get("username"),
             password=config.get("password"),
             verify_ssl=verify,

@@ -163,6 +163,8 @@ async def _elastic(iid: Optional[str] = None) -> Outcome:
         elasticsearch_url=config["elasticsearch_url"],
         kibana_url=config.get("kibana_url"),
         api_key=config.get("api_key"),
+        auth_type=config.get("auth_type"),
+        aws_region=config.get("aws_region"),
         username=config.get("username"),
         password=config.get("password"),
         verify_ssl=verify,
@@ -183,9 +185,11 @@ async def _opensearch(iid: Optional[str] = None) -> Outcome:
         return _absent(("opensearch_url",))
     # A cluster without the security plugin takes no login; half of one is a
     # mistake that would otherwise read as an anonymous 401.
-    absent = _half_set(config, "username", "password")
-    if absent:
-        return _absent(absent)
+    # In aws_sigv4 mode the login is unused, so a stray half is not a mistake.
+    if (config.get("auth_type") or "basic").strip().lower() != "aws_sigv4":
+        absent = _half_set(config, "username", "password")
+        if absent:
+            return _absent(absent)
     verify = True if config.get("verify_ssl") is None else config["verify_ssl"]
     service = OpenSearchService(
         opensearch_url=config["opensearch_url"],

@@ -96,7 +96,7 @@
       "args": ["core/integrations/opensearch/tool.py"],
       "cwd": "${workspaceFolder}",
       "env": {
-        "_setup_note": "OpenSearch SIEM via the OpenSearch REST API. Configure in Settings (OpenSearch URL, username/password, optional OpenSearch Dashboards URL). The tool reads via resolve(); there is no required env placeholder, so the server stays dormant until the OpenSearch URL resolves."
+        "_setup_note": "OpenSearch SIEM via the OpenSearch REST API. Configure in Settings (OpenSearch URL, username/password or AWS IAM SigV4 signing with the task's credentials, optional OpenSearch Dashboards URL). The tool reads via resolve(); there is no required env placeholder, so the server stays dormant until the OpenSearch URL resolves."
       }
     },
 
