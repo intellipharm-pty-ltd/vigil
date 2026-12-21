@@ -9,10 +9,12 @@ the Security Analytics plugin, whose findings are ordinary documents in
 ``.opensearch-sap-*-findings-*`` indices and are read with plain searches.
 """
 
+import asyncio
 import logging
 import os
 import re
-from typing import Any, Dict, Generator, List, Optional, Tuple
+import threading
+from typing import Any, AsyncGenerator, Dict, Generator, List, Optional, Tuple
 
 import httpx
 
@@ -63,12 +65,34 @@ def resolve_aws_region(url: str, region: Optional[str] = None) -> Optional[str]:
     return os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or None
 
 
+def aws_files_fingerprint() -> Tuple[Any, ...]:
+    """A fingerprint of the shared config and credentials files. botocore loads
+    their keys once, so a replaced file (the runner swaps its copy in with a
+    rename) must rebuild the credentials to drop the previous identity."""
+    marks: List[Any] = []
+    for var, default in (
+        ("AWS_CONFIG_FILE", "~/.aws/config"),
+        ("AWS_SHARED_CREDENTIALS_FILE", "~/.aws/credentials"),
+    ):
+        try:
+            st = os.stat(os.path.expanduser(os.environ.get(var) or default))
+            marks.append((st.st_ino, st.st_mtime_ns, st.st_size))
+        except OSError:
+            marks.append(None)
+    return tuple(marks)
+
+
 class SigV4Auth(httpx.Auth):
     """Sign each request with AWS Signature Version 4.
 
     Credentials come from botocore's default chain (an ECS task role, an
     instance profile, environment variables, a shared profile). They are read
-    per request, so a refreshable provider's rotated keys are picked up.
+    per request, so a refreshable provider's rotated keys are picked up, and
+    the chain is rebuilt when the shared AWS files change. Credentials passed
+    in explicitly are used as given.
+
+    The async path resolves credentials and signs in a worker thread: the
+    chain can make blocking container, IMDS or STS calls.
     """
 
     requires_request_body = True
@@ -81,15 +105,23 @@ class SigV4Auth(httpx.Auth):
     ):
         self.region = region
         self.service = service
-        self._credentials = credentials
+        self._explicit = credentials
+        self._cached: Optional[Tuple[Tuple[Any, ...], Any]] = None
+        self._lock = threading.Lock()
 
     def _frozen_credentials(self) -> Any:
-        creds = self._credentials
+        creds = self._explicit
         if creds is None:
-            import botocore.session
+            with self._lock:
+                files = aws_files_fingerprint()
+                if self._cached is None or self._cached[0] != files:
+                    import botocore.session
 
-            creds = botocore.session.get_session().get_credentials()
-            self._credentials = creds
+                    self._cached = (
+                        files,
+                        botocore.session.get_session().get_credentials(),
+                    )
+                creds = self._cached[1]
         if creds is None:
             raise ValueError(
                 "No AWS credentials found for OpenSearch SigV4 signing "
@@ -98,9 +130,7 @@ class SigV4Auth(httpx.Auth):
         get_frozen = getattr(creds, "get_frozen_credentials", None)
         return get_frozen() if get_frozen else creds
 
-    def auth_flow(
-        self, request: httpx.Request
-    ) -> Generator[httpx.Request, httpx.Response, None]:
+    def _sign(self, request: httpx.Request) -> None:
         from botocore.auth import SigV4Auth as BotoSigV4Auth
         from botocore.awsrequest import AWSRequest
 
@@ -122,6 +152,18 @@ class SigV4Auth(httpx.Auth):
         )
         for name, value in aws_request.headers.items():
             request.headers[name] = value
+
+    def auth_flow(
+        self, request: httpx.Request
+    ) -> Generator[httpx.Request, httpx.Response, None]:
+        self._sign(request)
+        yield request
+
+    async def async_auth_flow(
+        self, request: httpx.Request
+    ) -> AsyncGenerator[httpx.Request, httpx.Response]:
+        await request.aread()
+        await asyncio.to_thread(self._sign, request)
         yield request
 
 

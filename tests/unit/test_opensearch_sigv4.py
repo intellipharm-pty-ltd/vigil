@@ -235,3 +235,80 @@ def test_opensearch_check_forwards_sigv4_settings(monkeypatch):
     asyncio.run(credential_check._opensearch())
     assert seen["auth_type"] == "aws_sigv4"
     assert seen["aws_region"] == "ap-southeast-2"
+
+
+# --- credential reload and async signing --------------------------------------
+
+
+def test_sigv4_reloads_credentials_when_the_aws_file_changes(monkeypatch, tmp_path):
+    import os
+
+    import botocore.session
+
+    creds_file = tmp_path / "credentials"
+    creds_file.write_text("[default]\naws_access_key_id=AKIDFIRST\n")
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(creds_file))
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "config"))
+
+    class _Session:
+        def get_credentials(self):
+            key = creds_file.read_text().split("aws_access_key_id=")[1].strip()
+            return type(
+                "C", (), {"access_key": key, "secret_key": "s", "token": None}
+            )()
+
+    loads = []
+    monkeypatch.setattr(
+        botocore.session,
+        "get_session",
+        lambda: loads.append(1) or _Session(),
+    )
+    auth = SigV4Auth("ap-southeast-2")
+    assert auth._frozen_credentials().access_key == "AKIDFIRST"
+    assert auth._frozen_credentials().access_key == "AKIDFIRST"
+    assert len(loads) == 1  # cached while the file is unchanged
+
+    creds_file.write_text("[default]\naws_access_key_id=AKIDSECOND\n")
+    st = creds_file.stat()
+    os.utime(creds_file, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    assert auth._frozen_credentials().access_key == "AKIDSECOND"
+    assert len(loads) == 2
+
+
+def test_async_auth_flow_resolves_credentials_off_the_loop(monkeypatch):
+    import threading
+
+    seen = {}
+    auth = SigV4Auth("ap-southeast-2", credentials=_Creds())
+    real = auth._frozen_credentials
+
+    def _spy():
+        seen["thread"] = threading.get_ident()
+        return real()
+
+    monkeypatch.setattr(auth, "_frozen_credentials", _spy)
+
+    async def run():
+        loop_thread = threading.get_ident()
+        request = httpx.Request("POST", URL + "/_search", json={"query": {}})
+        flow = auth.async_auth_flow(request)
+        await flow.__anext__()
+        return loop_thread, request
+
+    loop_thread, request = asyncio.run(run())
+    assert seen["thread"] != loop_thread
+    assert "AWS4-HMAC-SHA256" in request.headers["authorization"]
+
+
+def test_sigv4_check_explains_static_env_keys(monkeypatch):
+    from core.integrations import credential_check
+
+    monkeypatch.setattr(credential_check, "_env_keys", lambda: True)
+    monkeypatch.setattr(
+        credential_check,
+        "resolve",
+        lambda *a, **k: {"opensearch_url": URL, "auth_type": "aws_sigv4"},
+    )
+    ok, msg = asyncio.run(credential_check._opensearch())
+    assert ok is False
+    assert "static keys" in msg and "OpenSearch tool" in msg

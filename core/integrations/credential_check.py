@@ -188,6 +188,15 @@ async def _opensearch(iid: Optional[str] = None) -> Outcome:
         absent = _half_set(config, "username", "password")
         if absent:
             return _absent(absent)
+    elif await asyncio.to_thread(_env_keys):
+        # Static keys in this backend's environment win its chain but are never
+        # forwarded to the OpenSearch tool: a pass here would sign as another
+        # identity than the one the tool uses.
+        return False, (
+            "This backend signs in to AWS with static keys (AWS_ACCESS_KEY_ID), "
+            "which the OpenSearch tool never receives: give it a role (task "
+            "role, IRSA, Pod Identity) or a mounted shared config"
+        )
     verify = True if config.get("verify_ssl") is None else config["verify_ssl"]
     service = OpenSearchService(
         opensearch_url=config["opensearch_url"],
