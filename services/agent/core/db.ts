@@ -102,6 +102,9 @@ export interface RedisConfig {
   host: string;
   port: number;
   db: number;
+  // A Redis 6+ ACL user. Without it AUTH names the default user, so a managed
+  // Redis that issues a named user (ElastiCache RBAC, Redis Cloud) answers WRONGPASS.
+  username?: string;
   password?: string;
   // TLS, which ioredis reads from this same field. Set from the URL's scheme
   // below: an external Redis reaches the agent as a URL and nowhere else.
@@ -115,10 +118,12 @@ export function redisConfig(): RedisConfig {
   const host = process.env["REDIS_HOST"];
   if (host !== undefined && host !== "") {
     const password = process.env["REDIS_PASSWORD"];
+    const username = process.env["REDIS_USERNAME"];
     return {
       host,
       port: Number(process.env["REDIS_PORT"] ?? 6379),
       db: Number(process.env["REDIS_DB"] ?? 0),
+      ...(username === undefined || username === "" ? {} : { username }),
       ...(password === undefined || password === "" ? {} : { password }),
     };
   }
@@ -129,6 +134,7 @@ export function redisConfig(): RedisConfig {
     host: url.hostname,
     port: Number(url.port || 6379),
     db: Number(url.pathname.slice(1) || 0),
+    ...(url.username === "" ? {} : { username: decodeURIComponent(url.username) }),
     ...(url.password === "" ? {} : { password: decodeURIComponent(url.password) }),
     // A rediss:// URL asks for TLS, and reading only host/port/password off it
     // would dial the TLS port in the clear. Azure Cache for Redis answers a
