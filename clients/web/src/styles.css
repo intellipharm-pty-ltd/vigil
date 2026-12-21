@@ -3361,7 +3361,7 @@
    }
 
    /* past the width cap, a long label ends in an ellipsis (its full text is the title) */
-   .field-menu:not(.toolbar) [role="option"] {
+   .field-menu.select-menu:not(.toolbar) [role="option"] {
       overflow: hidden;
       text-overflow: ellipsis;
    }

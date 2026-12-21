@@ -448,7 +448,7 @@ export function Select({
     open && anchor ? (
       <div
         ref={menuRef}
-        className={`drop-menu field-menu${searchable ? ' searchable' : ''}${toolbar ? ' toolbar' : ''}`}
+        className={`drop-menu field-menu select-menu${searchable ? ' searchable' : ''}${toolbar ? ' toolbar' : ''}`}
         // above the modal overlay (70), so a Select inside a Popup isn't hidden
         style={{
           position: 'fixed',
