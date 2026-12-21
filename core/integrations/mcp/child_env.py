@@ -121,9 +121,12 @@ _CLOUD_FILE_VARS = (
     "AWS_PROFILE",
 )
 
-# Credential pointers for the Security Lake server: where its default AWS chain
+# Credential pointers for the servers that sign in with the default AWS chain
+# (Security Lake, and OpenSearch in its aws_sigv4 mode): where its default AWS chain
 # finds credentials (files, profile, web identity, container endpoint), never a key.
 SECURITY_LAKE_SERVER = "amazon-security-lake"
+# Every server id (an instance resolves to its base) that gets the pointers.
+AWS_CREDENTIAL_SERVERS = (SECURITY_LAKE_SERVER, "opensearch")
 AWS_POINTER_VARS = (
     "AWS_SHARED_CREDENTIALS_FILE",
     "AWS_CONFIG_FILE",
@@ -139,8 +142,8 @@ AWS_POINTER_VARS = (
 
 
 def aws_pointer_env(server_name: str) -> Dict[str, str]:
-    """The AWS credential pointers set here, for the Security Lake server only."""
-    if server_name != SECURITY_LAKE_SERVER:
+    """The AWS credential pointers set here, for the AWS_CREDENTIAL_SERVERS only."""
+    if server_name not in AWS_CREDENTIAL_SERVERS:
         return {}
     return {
         name: value

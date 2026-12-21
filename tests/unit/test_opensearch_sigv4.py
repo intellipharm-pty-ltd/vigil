@@ -149,3 +149,89 @@ def test_descriptor_accepts_sigv4_without_a_password():
     assert password.secret
     auth_type = next(f for f in OPENSEARCH.fields if f.name == "auth_type")
     assert auth_type.default == "basic"
+
+
+# --- credential pointers for the MCP child ---------------------------------
+
+
+@pytest.mark.parametrize("server", ["amazon-security-lake", "opensearch"])
+def test_aws_pointers_reach_only_the_aws_servers(monkeypatch, server):
+    from core.integrations.mcp.child_env import aws_pointer_env
+
+    monkeypatch.setenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/v2/credentials/x")
+    monkeypatch.setenv("AWS_REGION", "ap-southeast-2")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLEFAKE")
+    env = aws_pointer_env(server)
+    assert env["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"] == "/v2/credentials/x"
+    assert env["AWS_REGION"] == "ap-southeast-2"
+    assert "AWS_ACCESS_KEY_ID" not in env
+
+
+def test_aws_pointers_withheld_from_other_servers(monkeypatch):
+    from core.integrations.mcp.child_env import aws_pointer_env
+
+    monkeypatch.setenv("AWS_REGION", "ap-southeast-2")
+    assert aws_pointer_env("wazuh") == {}
+
+
+# --- credential check wiring ------------------------------------------------
+
+
+def test_elastic_check_builds_without_opensearch_auth_args(monkeypatch):
+    """ElasticService takes no auth_type/aws_region; the check must not pass them."""
+    from core.integrations import credential_check
+    from core.integrations.elastic import client as elastic_client
+
+    seen = {}
+
+    class _Fake:
+        _session = None
+
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+        async def test_connection(self):
+            return True, "ok"
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(elastic_client, "ElasticService", _Fake)
+    monkeypatch.setattr(
+        credential_check,
+        "resolve",
+        lambda *a, **k: {"elasticsearch_url": "https://es.example.com"},
+    )
+    asyncio.run(credential_check._elastic())
+    assert "auth_type" not in seen and "aws_region" not in seen
+
+
+def test_opensearch_check_forwards_sigv4_settings(monkeypatch):
+    from core.integrations import credential_check
+    from core.integrations.opensearch import client as os_client
+
+    seen = {}
+
+    class _Fake:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+
+        async def test_connection(self):
+            return True, "ok"
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(os_client, "OpenSearchService", _Fake)
+    monkeypatch.setattr(
+        credential_check,
+        "resolve",
+        lambda *a, **k: {
+            "opensearch_url": URL,
+            "auth_type": "aws_sigv4",
+            "aws_region": "ap-southeast-2",
+        },
+    )
+    asyncio.run(credential_check._opensearch())
+    assert seen["auth_type"] == "aws_sigv4"
+    assert seen["aws_region"] == "ap-southeast-2"
