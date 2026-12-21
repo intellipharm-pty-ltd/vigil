@@ -170,7 +170,7 @@
 
     "virustotal": {
       "command": "npx",
-      "args": ["-y", "@burtthecoder/mcp-virustotal@1.0.41"],
+      "args": ["-y", "@burtthecoder/mcp-virustotal@1.0.42"],
       "env": {
         "VIRUSTOTAL_API_KEY": "${VIRUSTOTAL_API_KEY}"
       }
